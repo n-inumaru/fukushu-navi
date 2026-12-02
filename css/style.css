@@ -1369,3 +1369,170 @@ body.in-quiz .toast {
     transition: none !important;
   }
 }
+
+/* ---- 今日タブ（js/views/today.js） ---- */
+
+.kicker {
+  display: block;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.today-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.today-count,
+.streak-num {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.today-count b {
+  font-size: 44px;
+  line-height: 1.15;
+}
+
+.today-count span,
+.streak-num span {
+  color: var(--ink-2);
+  font-size: 16px;
+}
+
+.streak {
+  display: grid;
+  justify-items: end;
+  text-align: right;
+}
+
+.streak-num b {
+  color: var(--accent-ink);
+  font-size: 30px;
+  line-height: 1.2;
+}
+
+.streak-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.today-meter {
+  height: 10px;
+  margin-top: 12px;
+  border-radius: 5px;
+}
+
+.today-goal.is-met .today-meter > span {
+  background: var(--good);
+}
+
+.today-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.today-goal.is-met .today-note {
+  color: var(--good-ink);
+}
+
+.today-note .icon {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2.6;
+}
+
+.today-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.today-stat {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.today-stat p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.today-stat b {
+  margin-right: 2px;
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.today-stat small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.today-stat-label {
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.today-next {
+  margin: 4px 4px 0;
+}
+
+/* ---- 設定：1日の目標（−／＋）・1日の区切り（select） ---- */
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.stepper-btn {
+  width: 52px;
+  padding: 0;
+}
+
+.stepper-btn .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.stepper-value {
+  flex: 1;
+  color: var(--ink-2);
+  font-size: 16px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.stepper-value b {
+  margin-right: 2px;
+  color: var(--ink);
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.field-tight {
+  margin-bottom: 0;
+}
+
+.select {
+  font-size: 16px;
+}

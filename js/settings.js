@@ -39,3 +39,25 @@ export function saveSettings(patch, storage = globalThis.localStorage) {
   }
   return next;
 }
+
+/** 1日の目標の「−」「＋」で選べる数 */
+export const GOAL_STEPS = Object.freeze([5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200]);
+export const goalSteps = () => GOAL_STEPS;
+
+/**
+ * 「−」「＋」を押したときの次の目標。いまの値が GOAL_STEPS にないとき（前の版で保存した値など）は、
+ * その値より小さい／大きい、いちばん近い数にする。端なら、そのまま
+ * @param {number} goal いまの目標
+ * @param {number} dir -1（減らす）か 1（増やす）
+ */
+export function stepGoal(goal, dir) {
+  if (dir > 0) return GOAL_STEPS.find((v) => v > goal) ?? goal;
+  if (dir < 0) return [...GOAL_STEPS].reverse().find((v) => v < goal) ?? goal;
+  return goal;
+}
+
+/** 1日の区切りの時刻の選択肢（午前0時〜12時。dates.js の normalizeDayStartHour と同じ範囲） */
+export const DAY_START_CHOICES = Object.freeze(Array.from({ length: 13 }, (_, h) => h));
+
+/** 区切りの時刻の表示：0 →「午前0時」、12 →「正午」 */
+export const dayStartLabel = (h) => (h === 12 ? '正午' : `午前${h}時`);

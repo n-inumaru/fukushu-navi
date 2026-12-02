@@ -1,4 +1,4 @@
-// 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード）。架空のパックだけを使う
+// 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定）。架空のパックだけを使う
 // 実行：npm run e2e（インストール済みの Chrome を使う。スクリーンショットは引数のフォルダー、なければ一時フォルダーの study-e2e）
 import { chromium } from 'playwright-core';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -164,7 +164,7 @@ const E2E_PACK = {
 };
 
 // ---------------------------------------------------------------
-step('はじめて開く：今日タブ（準備中）。タブは5つ');
+step('はじめて開く：今日タブ（パックがないときの案内）。タブは5つ');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden]) .view .empty');
 ok((await page.title()) === '復習ナビ', 'タイトルは「復習ナビ」');
@@ -172,8 +172,9 @@ ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark
 ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークの背景');
 ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#0d0d0d'), 'アドレスバーの色もダーク');
 ok((await page.locator('.tabbar [data-tab]').allInnerTexts()).map((s) => s.trim()).join('/') === '今日/問題/模試/分析/設定', 'タブは 今日・問題・模試・分析・設定');
-ok((await text('.empty h2')) === '準備中', '今日タブは「準備中」');
-await shot('today-placeholder');
+ok((await text('.empty h2')) === '問題パックがありません', '今日タブ：パックがないときの案内');
+await auditOk('今日タブ（空）');
+await shot('today-empty');
 for (const [tab, title] of [
   ['mock', '模試'],
   ['stats', '分析'],
@@ -534,6 +535,174 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await shot('dark-quiz-wrong', true, dp);
   await auditOk('答え合わせのあと（幅360）', dp);
   await dark.close();
+}
+
+// ---------------------------------------------------------------
+// フェーズ3：今日タブ。日付（時計）を進めて、期限が来た問題が出ることを確かめる
+{
+  const tc = await browser.newContext(DEVICE);
+  const tp = await tc.newPage();
+  const at = (iso) => new Date(`${iso}+09:00`);
+  await tp.clock.setFixedTime(at('2026-12-03T21:00:00'));
+  watch(tp, '(today)');
+  const t = (sel) => text(sel, tp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const numOf = async (sel) => Number((await t(sel)).replace(/\D/g, ''));
+  const qidNow = () => tp.getAttribute('.q-card', 'data-qid');
+  const tCount = () => text('.quiz-count', tp);
+  const srsT = async (qid) => (await idb('srs', tp)).find((s) => s.qid === qid);
+  const waitNext = (before) => tp.waitForFunction((b) => document.querySelector('.quiz-count')?.innerText !== b, before);
+  /** いま出ている問題に正しく答える（qid から正解を読む）→ 自信を選ぶ。last なら結果の画面を待つ */
+  const solve = async (confV = 'sure', last = false) => {
+    const qid = await qidNow();
+    const q = (await idb('questions', tp)).find((x) => x.qid === qid);
+    if (q.k === 'w') await tp.fill('#written', q.a[0]);
+    else for (const j of q.a) await tp.click(`.choices [data-ch="${j}"]`);
+    await tp.click('[data-action="check"]');
+    await tp.waitForSelector('.explain');
+    const before = await tCount();
+    await tp.click(`[data-action="conf"][data-v="${confV}"]`);
+    if (last) await tp.waitForSelector('.result-card');
+    else await waitNext(before);
+    return qid;
+  };
+  const dontKnow = async () => {
+    const qid = await qidNow();
+    await tp.click('[data-action="dont-know"]');
+    await tp.waitForSelector('.explain');
+    const before = await tCount();
+    await tp.click('[data-action="next"]');
+    await waitNext(before);
+    return qid;
+  };
+  const openToday = async () => {
+    await tp.click('[data-tab="today"]');
+    await tp.waitForSelector('.today-goal');
+  };
+  const reopen = async (iso) => {
+    await tp.clock.setFixedTime(at(iso));
+    await tp.reload();
+    await tp.waitForSelector('#app:not([hidden])');
+    await openToday();
+  };
+
+  step('今日タブ：設定で1日の目標を5問に（−／＋）。パックを取り込むと、新しい問題が出る');
+  await tp.goto(BASE);
+  await tp.waitForSelector('#app:not([hidden]) .view .empty');
+  await tp.click('[data-tab="settings"]');
+  await tp.waitForSelector('[data-action="goal"]');
+  ok((await flat('#goal-value')) === '20問', '目標のはじめは20問');
+  for (const want of ['15', '10', '5']) {
+    await tp.click('[data-action="goal"][data-dir="-1"]');
+    await tp.waitForFunction((w) => document.querySelector('#goal-value b')?.innerText === w, want);
+  }
+  ok((await tp.getAttribute('[data-action="goal"][data-dir="-1"]', 'aria-disabled')) === 'true', 'いちばん小さい5問では「−」が押せない');
+  ok((await tp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:settings')).dailyGoal)) === 5, '目標5問を保存');
+  ok((await tp.inputValue('#day-start')) === '4', '1日の区切りのはじめは午前4時');
+  await auditOk('設定（目標・区切り）', tp);
+  await shot('settings-goal', true, tp);
+  await tp.setInputFiles('#pack-file', SAMPLE);
+  await answer(true, tp);
+  await openToday();
+  ok((await flat('.today-count')) === '0／5問', '今日の達成 0／5問');
+  ok((await numOf('.streak-num')) === 0 && (await t('.streak-sub')) === '今日解くと1日目', '連続 0日（今日解くと1日目）');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 0 && (await numOf('.today-stat[data-k="new"] b')) === 5, '復習 0問・新しい問題 5問');
+  ok((await t('[data-action="today-start"]')).includes('5問'), '「始める（5問）」');
+  ok((await tp.locator('[data-action="today-short"]').count()) === 0, '10分で全部終わるときは「10分で終わる分」を出さない');
+  await auditOk('今日タブ', tp);
+  await noSideScroll('今日タブ', tp);
+  await shot('today-first', true, tp);
+
+  step('12/3：今日の5問を解く（自信あり・あやふや・わからない）。記録は mode=review');
+  await tp.click('[data-action="today-start"]');
+  await tp.waitForSelector('.quiz');
+  ok((await tCount()) === '1 / 5', '1 / 5');
+  ok((await t('.quiz-label')) === '今日の復習' && (await t('.quiz-mode')) === '今日', '上のバーに「今日の復習」');
+  const day1 = [await solve('sure'), await solve('sure'), await dontKnow(), await solve('unsure'), await solve('sure', true)];
+  const areaOfS = (qid) => qid.split(':')[1][0];
+  ok(day1.every((q, i) => i === 0 || areaOfS(q) !== areaOfS(day1[i - 1])), `新しい問題は分野が続かない（${day1.join(' ')}）`);
+  ok((await flat('.result-score')) === '4／5問正解', '結果：4／5');
+  await shot('today-result', true, tp);
+  const att1 = await idb('attempts', tp);
+  ok(att1.length === 5 && att1.every((a) => a.mode === 'review'), '記録5件・すべて mode=review');
+  const run1 = (await idb('runs', tp)).filter((r) => r.mode === 'review');
+  ok(run1.length === 1 && run1[0].packId === 'sample' && run1[0].score === 4 && run1[0].total === 5 && run1[0].label === '今日の復習', '今日の復習の回（4／5）を保存');
+  const [w1, u1] = [day1[2], day1[3]];
+  ok((await srsT(w1)).due === '2026-12-04' && (await srsT(u1)).due === '2026-12-04', 'わからない・あやふや → 明日（12/4）');
+  ok((await srsT(day1[0])).due === '2026-12-06', '自信あり → 12/6');
+  await tp.click('[data-action="to-list"]');
+  await tp.waitForSelector('.today-goal.is-met');
+  ok((await flat('.today-count')) === '5／5問', '達成 5／5問');
+  ok((await t('.today-note')).includes('今日の目標を達成しました'), '「今日の目標を達成しました」');
+  ok((await numOf('.streak-num')) === 1 && (await t('.streak-sub')) === '今日も解きました', '連続 1日');
+  ok((await t('[data-action="today-extra"]')).includes('5問'), '「もう少し解く（5問）」（残りの新しい問題）');
+  ok((await flat('.today-next')).includes('12月4日（金）（2問）'), '次の復習：12月4日（金）2問');
+  await auditOk('今日（達成）', tp);
+  await shot('today-met', true, tp);
+
+  step('12/4 に進める：期限が来た2問が先に出る。解くと予定が先に延び、達成が進む');
+  await reopen('2026-12-04T21:00:00');
+  ok((await flat('.today-count')) === '0／5問', '日付が変わると 0／5問');
+  ok((await numOf('.streak-num')) === 1 && (await t('.streak-sub')) === '今日解くと続きます', '連続 1日（今日解くと続く）');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 2 && (await numOf('.today-stat[data-k="new"] b')) === 3, '復習 2問・新しい問題 3問');
+  await shot('today-day2', true, tp);
+  await tp.click('[data-action="today-start"]');
+  await tp.waitForSelector('.quiz');
+  const due2 = [await solve('sure'), await solve('sure')];
+  ok(due2.slice().sort().join() === [w1, u1].sort().join(), `期限が来た問題（${due2.join(' ')}）が先に出た`);
+  ok((await srsT(w1)).due === '2026-12-07', 'きのう間違えた問題：自信あり → 3日後（12/7）');
+  ok((await srsT(u1)).due === '2026-12-11', 'きのう「あやふや」の問題：自信あり → 7日後（12/11）');
+  await tp.click('[data-action="quiz-exit"]');
+  await tp.waitForSelector('.today-goal');
+  ok((await flat('.today-count')) === '2／5問', 'やめても、解いた2問は達成に入る');
+  ok((await numOf('.streak-num')) === 2, '連続 2日');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 0 && (await numOf('.today-stat[data-k="new"] b')) === 3, '復習 0問・新しい問題 3問');
+
+  step('12/6 に進める（12/5 は休み）：連続が切れる。12/6 が期限の問題が出る。「10分で終わる分」');
+  await reopen('2026-12-06T21:00:00');
+  ok((await numOf('.streak-num')) === 0, '1日休むと連続は 0日');
+  const dueOn6 = (await idb('srs', tp)).filter((s) => s.due <= '2026-12-06').map((s) => s.qid);
+  ok(dueOn6.length === 3, `12/6 までが期限の問題は3問（${dueOn6.join(' ')}）`);
+  ok((await numOf('.today-stat[data-k="due"] b')) === 3 && (await numOf('.today-stat[data-k="new"] b')) === 2, '復習 3問・新しい問題 2問（目標5）');
+  // 目標を15問にして、テスト用パックも取り込む → 12問になり、「10分で終わる分」（10問）が出る
+  await tp.click('[data-tab="settings"]');
+  await tp.waitForSelector('[data-action="goal"]');
+  for (const want of ['10', '15']) {
+    await tp.click('[data-action="goal"][data-dir="1"]');
+    await tp.waitForFunction((w) => document.querySelector('#goal-value b')?.innerText === w, want);
+  }
+  await tp.setInputFiles('#pack-file', { name: 'e2e.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(E2E_PACK)) });
+  await answer(true, tp);
+  await openToday();
+  ok((await flat('.today-count')) === '0／15問', '目標を変えると達成の分母も変わる（0／15問）');
+  ok((await t('[data-action="today-start"]')).includes('12問'), '「始める（12問）」＝復習3＋新しい問題9');
+  ok((await t('[data-action="today-short"]')).includes('10問'), '「10分で終わる分（10問）」（記録に時間がないので1問60秒）');
+  await shot('today-day4', true, tp);
+  await tp.click('[data-action="today-short"]');
+  await tp.waitForSelector('.quiz');
+  ok((await tCount()) === '1 / 10' && (await t('.quiz-label')) === '10分で終わる分', '10分で終わる分：10問');
+  ok(dueOn6.includes(await qidNow()), '最初は期限が来た問題');
+  ok((await tp.locator('.q-meta .tag').allInnerTexts()).some((s) => s.includes('サンプル問題パック')), 'パックが2つのときは、問題にパックの名前');
+  await auditOk('出題（今日・パック2つ）', tp);
+  await shot('today-quiz-multi', false, tp);
+  await solve('sure');
+  await tp.click('[data-action="quiz-exit"]');
+  await tp.waitForSelector('.today-goal');
+  ok((await flat('.today-count')) === '1／15問', '1問解いた → 1／15問');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 2, '復習は残り2問');
+
+  step('1日の区切り：12/7 の午前2時は、はじめの設定（4時）では 12/6。0時にすると 12/7');
+  await reopen('2026-12-07T02:00:00');
+  ok((await flat('.today-count')) === '1／15問', '午前2時：まだ 12/6 の分（1／15問）');
+  await tp.click('[data-tab="settings"]');
+  await tp.waitForSelector('#day-start');
+  await tp.selectOption('#day-start', '0');
+  await tp.waitForFunction(() => document.getElementById('toast')?.innerText.includes('午前0時'));
+  ok((await tp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:settings')).dayStartHour)) === 0, '区切り 0時を保存');
+  await openToday();
+  ok((await flat('.today-count')) === '0／15問', '区切りを0時にすると 12/7 になり 0／15問');
+  ok((await numOf('.streak-num')) === 1 && (await t('.streak-sub')) === '今日解くと続きます', '連続 1日（12/6 に解いた）');
+  await tc.close();
 }
 
 console.log('\n---- コンソールのエラー・警告 ----');

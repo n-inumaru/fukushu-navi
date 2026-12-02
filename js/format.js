@@ -1,5 +1,7 @@
 // 表示用の書式（完済ナビ App\js\format.js の考え方。この画面で使うものだけ）
 
+import { parseISO, weekday } from './dates.js';
+
 const nf = new Intl.NumberFormat('ja-JP');
 
 /** HTMLに埋め込む文字を無害にする */
@@ -43,3 +45,12 @@ export function dateTimeText(ms) {
 
 /** 割合 → 「70%」（分母が0なら「—」） */
 export const pct = (part, total) => (total > 0 ? `${Math.round((part / total) * 100)}%` : '—');
+
+const WEEKDAYS = '日月火水木金土';
+
+/** 'YYYY-MM-DD' → 「12月5日（土）」（new Date('YYYY-MM-DD') は使わない） */
+export function dayText(iso) {
+  const d = parseISO(iso);
+  if (!d) return '—';
+  return `${d.m}月${d.d}日（${WEEKDAYS[weekday(iso)]}）`;
+}

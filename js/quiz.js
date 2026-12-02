@@ -1,26 +1,34 @@
-// 練習モードの出題画面：1問ずつ「答える → 答え合わせ → 正誤と解説 → 自信（正解のとき）→ 次へ」。
+// 出題画面：1問ずつ「答える → 答え合わせ → 正誤と解説 → 自信（正解のとき）→ 次へ」。
+// 2つの入口：start（問題タブの練習。1つのパック＋範囲）と startQueue（今日タブ。いくつかのパックにまたがる qid の並び。記録の mode は 'review'）
 // 答え合わせのたびに attempts・srs・runs を保存する（途中でやめても、解いた分は残る）。
-// 採点・記録・次の状態の計算は js/grade.js と js/practice.js を呼ぶだけ
+// 採点・記録・次の状態の計算は js/grade.js・js/practice.js・js/today.js を呼ぶだけ
 
 import { practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary } from './practice.js';
 import { answerKeyboard, isAnswered, kindLabel, LETTERS, lettersOf, optionOrder, toggleChoice } from './grade.js';
 import { esc, num, richText } from './format.js';
 import { icon } from './icons.js';
 import { toast } from './ui.js';
+import { reviewRun } from './today.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 
 export function createQuiz(ctx) {
   let S = null; // 出題中の回（null ＝出題していない）
 
-  function newSession(pack, questions, scope, onlyWrong, qids) {
+  /**
+   * @param {{ kind: 'practice'|'review', pack?: object, packs: Map<string,object>, questions: object[], scope?: object,
+   *           onlyWrong?: boolean, qids: string[], label?: string }} p pack・scope は練習のとき、label は今日の復習のとき
+   */
+  function newSession({ kind, pack = null, packs, questions, scope = null, onlyWrong = false, qids, label }) {
     const now = Date.now();
     return {
+      kind,
       pack,
+      packs,
       scope,
       onlyWrong,
-      label: scopeLabel(pack, scope, onlyWrong),
-      runId: `practice:${now}:${Math.random().toString(36).slice(2, 8)}`,
+      label: kind === 'review' ? label : scopeLabel(pack, scope, onlyWrong),
+      runId: `${kind}:${now}:${Math.random().toString(36).slice(2, 8)}`,
       startedAt: now,
       qids,
       byQid: new Map(questions.map((q) => [q.qid, q])),
@@ -44,11 +52,30 @@ export function createQuiz(ctx) {
       toast('解く問題がありません');
       return;
     }
-    S = newSession(pack, questions, scope, onlyWrong, qids);
+    S = newSession({ kind: 'practice', pack, packs: new Map([[pack.id, pack]]), questions, scope, onlyWrong, qids });
+    open();
+  }
+
+  /** 今日の復習：qid の並び（js/today.js の todayPlan の items）をそのまま出す。label は「今日の復習」など */
+  async function startQueue({ qids, label }) {
+    const [packs, questions] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions')]);
+    const byQid = new Map(questions.map((q) => [q.qid, q]));
+    const list = qids.filter((qid) => byQid.has(qid) && !byQid.get(qid).removed);
+    if (!list.length) {
+      toast('解く問題がありません');
+      return;
+    }
+    S = newSession({ kind: 'review', packs: new Map(packs.map((p) => [p.id, p])), questions: list.map((qid) => byQid.get(qid)), qids: list, label });
+    open();
+  }
+
+  function open() {
     if (history.state?.level !== 'quiz') ctx.pushLevel('quiz');
     window.scrollTo({ top: 0 });
     ctx.render();
   }
+
+  const mode = () => (S.kind === 'review' ? 'review' : 'practice');
 
   const current = () => {
     const qid = S.qids[S.idx];
@@ -72,7 +99,7 @@ export function createQuiz(ctx) {
     return `
       <header class="quiz-bar">
         <button type="button" class="icon-btn" data-action="quiz-exit" aria-label="やめる">${icon('close')}</button>
-        <div class="quiz-title"><span class="quiz-label">${esc(S.label)}</span><span class="quiz-mode">${esc(S.pack.title)}・練習</span></div>
+        <div class="quiz-title"><span class="quiz-label">${esc(S.label)}</span><span class="quiz-mode">${S.kind === 'review' ? '今日' : `${esc(S.pack.title)}・練習`}</span></div>
         <span class="quiz-count">${right}</span>
       </header>`;
   }
@@ -82,7 +109,8 @@ export function createQuiz(ctx) {
     const order = orderOf(q);
     const ans = S.answers.get(qid);
     const chk = S.checks.get(qid) || null;
-    const topic = S.pack.exam.topics?.[q.t];
+    const pack = S.packs.get(q.packId);
+    const topic = pack?.exam.topics?.[q.t];
     const total = S.qids.length;
     let body;
     if (q.k === 'w') {
@@ -100,8 +128,8 @@ export function createQuiz(ctx) {
       <div class="quiz">
         ${barHtml(`${S.idx + 1} / ${total}`)}
         <div class="quiz-meter" aria-hidden="true"><span style="width:${Math.round((S.results.size / total) * 100)}%"></span></div>
-        <article class="q-card">
-          <div class="q-meta"><span class="tag accent">${esc(kindLabel(q))}</span><span class="tag">${esc(q.t)}${topic ? ` ${esc(topic)}` : ''}</span></div>
+        <article class="q-card" data-qid="${esc(qid)}">
+          <div class="q-meta"><span class="tag accent">${esc(kindLabel(q))}</span>${S.kind === 'review' && S.packs.size > 1 && pack ? `<span class="tag">${esc(pack.title)}</span>` : ''}<span class="tag">${esc(q.t)}${topic ? ` ${esc(topic)}` : ''}</span></div>
           <p class="q-text">${richText(q.q)}</p>
           ${q.c ? `<pre class="q-code" tabindex="0" aria-label="コード"><code>${esc(q.c)}</code></pre>` : ''}
           ${body}
@@ -198,9 +226,11 @@ export function createQuiz(ctx) {
         <section class="card result-card">
           <p class="result-score"><b>${num(sum.correct)}</b><span>／${num(sum.total)}問 正解</span></p>
           <p class="card-sub">${
-            sum.wrong.length
-              ? `解いた結果は保存しました。間違えた${num(sum.wrong.length)}問は、パックの「間違えた問題だけ」からもいつでも解き直せます。`
-              : '全問正解です。解いた結果は保存しました。'
+            S.kind === 'review'
+              ? `解いた結果は保存しました。${sum.wrong.length ? '間違えた問題は、明日もう一度出ます。' : '全問正解です。'}次に出る日は、正解したときの自信で決まります。`
+              : sum.wrong.length
+                ? `解いた結果は保存しました。間違えた${num(sum.wrong.length)}問は、パックの「間違えた問題だけ」からもいつでも解き直せます。`
+                : '全問正解です。解いた結果は保存しました。'
           }</p>
         </section>
         <ol class="result-list">${items}</ol>
@@ -254,9 +284,12 @@ export function createQuiz(ctx) {
       const prev = (await ctx.db.get('srs', qid)) ?? null;
       const now = Date.now();
       const ms = now - S.shownAt;
-      const rec = recordAnswer({ q, answer, prev, now, ms, runId: S.runId, dayStartHour: ctx.settings.dayStartHour });
+      const rec = recordAnswer({ q, answer, prev, now, ms, runId: S.runId, mode: mode(), dayStartHour: ctx.settings.dayStartHour });
       const results = new Map(S.results).set(qid, rec.result);
-      const run = practiceRun({ runId: S.runId, pack: S.pack, scope: S.scope, onlyWrong: S.onlyWrong, startedAt: S.startedAt, now, results });
+      const run =
+        S.kind === 'review'
+          ? reviewRun({ runId: S.runId, label: S.label, packIds: [...results.keys()].map((k) => S.byQid.get(k).packId), startedAt: S.startedAt, now, results })
+          : practiceRun({ runId: S.runId, pack: S.pack, scope: S.scope, onlyWrong: S.onlyWrong, startedAt: S.startedAt, now, results });
       let attemptId = null;
       await ctx.db.write(['attempts', 'srs', 'runs'], (tx) => {
         tx.put('attempts', rec.attempt).then((k) => {
@@ -293,7 +326,7 @@ export function createQuiz(ctx) {
     if (!c || c.result !== 'ok') return;
     S.busy = true;
     try {
-      const rec = recordAnswer({ q, answer: c.answer, conf, prev: c.prev, now: c.now, ms: c.ms, runId: S.runId, dayStartHour: ctx.settings.dayStartHour });
+      const rec = recordAnswer({ q, answer: c.answer, conf, prev: c.prev, now: c.now, ms: c.ms, runId: S.runId, mode: mode(), dayStartHour: ctx.settings.dayStartHour });
       await ctx.db.write(['attempts', 'srs'], (tx) => {
         if (c.attemptId != null) tx.put('attempts', { ...rec.attempt, id: c.attemptId });
         tx.put('srs', rec.state);
@@ -321,7 +354,7 @@ export function createQuiz(ctx) {
   function retryWrong() {
     const { wrong } = sessionSummary(S.qids, S.results);
     if (!wrong.length) return;
-    S = newSession(S.pack, [...S.byQid.values()], S.scope, true, wrong);
+    S = newSession({ kind: S.kind, pack: S.pack, packs: S.packs, questions: [...S.byQid.values()], scope: S.scope, onlyWrong: true, qids: wrong, label: S.kind === 'review' ? `${S.label.replace(/（間違えた問題）$/, '')}（間違えた問題）` : undefined });
     window.scrollTo({ top: 0 });
     ctx.render();
   }
@@ -384,6 +417,7 @@ export function createQuiz(ctx) {
   return {
     isActive: () => !!S,
     start,
+    startQueue,
     render,
     onAction,
     onInput,

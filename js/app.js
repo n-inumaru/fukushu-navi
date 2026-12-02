@@ -1,5 +1,5 @@
 // 復習ナビ：画面の組み立てと操作（タブの切り替え・戻る・テーマ）。
-// 計算は js/ の関数（grade・practice・srs・stats・packs）を呼ぶだけにして、ここには書かない
+// 計算は js/ の関数（grade・practice・today・srs・stats・packs）を呼ぶだけにして、ここには書かない
 
 import { openDb } from './db.js';
 import { importPack } from './packs.js';
@@ -7,11 +7,12 @@ import { loadSettings, saveSettings, APP_NAME } from './settings.js';
 import { esc } from './format.js';
 import { icon } from './icons.js';
 import { setupDialogs, closeSheet, alertDialog, toast } from './ui.js';
+import { createTodayView } from './views/today.js';
 import { createQuestionsView } from './views/questions.js';
 import { createSettingsView } from './views/settings.js';
 import { createQuiz } from './quiz.js';
 
-export const APP_VERSION = '0.2.1'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.3.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -60,11 +61,13 @@ const ctx = {
     }
   },
   startQuiz: (opts) => quiz.start(opts),
+  startQueue: (opts) => quiz.startQueue(opts),
   importPackText,
   requestPersist,
   appVersion: APP_VERSION,
 };
 
+const todayView = createTodayView(ctx);
 const questionsView = createQuestionsView(ctx);
 const settingsView = createSettingsView(ctx);
 const quiz = createQuiz(ctx);
@@ -89,7 +92,8 @@ async function render() {
   }
   let screen;
   try {
-    if (state.tab === 'questions') screen = await questionsView.screen();
+    if (state.tab === 'today') screen = await todayView.screen();
+    else if (state.tab === 'questions') screen = await questionsView.screen();
     else if (state.tab === 'settings') screen = await settingsView.screen();
     else screen = placeholder(state.tab);
   } catch (e) {
@@ -102,15 +106,14 @@ async function render() {
   $('#view').innerHTML = screen.html;
 }
 
-/** まだ作っていないタブ（今日・模試・分析） */
+/** まだ作っていないタブ（模試・分析） */
 function placeholder(tab) {
   const info = {
-    today: ['sun', '今日の復習（期限が来た問題）と、新しい問題がここに出ます。'],
     mock: ['timer', '本番形式の模試（制限時間・採点・見直し）がここでできるようになります。'],
     stats: ['chart', '分野ごとの正答率・弱点・この1か月の推移がここに出ます。'],
   }[tab];
   return {
-    title: tab === 'today' ? state.settings.appName : TABS[tab],
+    title: TABS[tab],
     html: `
       <div class="empty">
         <div class="empty-icon">${icon(info[0])}</div>
@@ -226,6 +229,7 @@ async function onClick(e) {
   if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
   if (btn.dataset.action === 'close-sheet') closeSheet();
   else if (btn.dataset.action === 'back') questionsView.back();
+  else if (state.tab === 'today') todayView.onAction(btn);
   else if (state.tab === 'questions') questionsView.onAction(btn);
   else if (state.tab === 'settings') settingsView.onAction(btn);
 }
@@ -236,7 +240,7 @@ function onChange(e) {
     const file = t.files?.[0];
     t.value = '';
     if (file) settingsView.onFile(file);
-  }
+  } else if (t.id === 'day-start') settingsView.onDayStart(t.value);
 }
 
 /** スマホの「戻る」：積んだ段（パックの中・出題中）から1つ戻る */
@@ -266,6 +270,10 @@ async function init() {
   document.addEventListener('keydown', (e) => quiz.isActive() && quiz.onKeydown(e));
   document.addEventListener('focusin', (e) => quiz.isActive() && quiz.onFocusIn(e));
   window.addEventListener('popstate', onPopState);
+  // 開いたまま日付が変わったとき（ホーム画面から戻ったとき）に、今日タブを数え直す
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.db && state.tab === 'today' && !quiz.isActive()) render();
+  });
   registerServiceWorker();
   $('#app').hidden = false;
   try {

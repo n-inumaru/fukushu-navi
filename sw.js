@@ -2,7 +2,7 @@
 // ファイルを変えたら VERSION を上げること（上げないと、スマホに古いファイルが残る）。js/app.js の APP_VERSION も一緒に上げる。
 // 問題パック・解いた記録は IndexedDB にあるので、ここ（キャッシュ）とは関係ない。
 
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 const CACHE = `study-navi-${VERSION}`;
 const ASSETS = [
   './',
@@ -24,9 +24,11 @@ const ASSETS = [
   './js/srs.js',
   './js/stats.js',
   './js/theme-boot.js',
+  './js/today.js',
   './js/ui.js',
   './js/views/questions.js',
   './js/views/settings.js',
+  './js/views/today.js',
   './samples/sample-pack.json',
   './icons/icon.svg',
   './icons/icon-192.png',
