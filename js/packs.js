@@ -1,0 +1,277 @@
+// 問題パック（JSON）の検証と取り込み（設計書 6・7.1）
+//
+// パックの形：{ format: 1, id, title, version, exam: {...}, sets: [{ name, qs: [問題...] }] }
+// 問題の形（html5-lv2-mock の window.SETS と同じ。設計書 5.1）：
+//   { id: 'パックID:…', t: 小分類ID, k: 's'|'m'|'w', q: 問題文, c?: コード, o?: 選択肢, a: 正解,
+//     e?: 解説, w?: 選択肢ごとの解説, n?: 補足, fix?: 選択肢を並べ替えない }
+// - validatePack：検証して、知らない項目を落とした「きれいな」パックを返す。壊れていたら理由の一覧
+// - planPackImport：保存してある問題と比べて、何を書くかを決める（純粋な関数）
+// - importPack：検証 → 比べる → IndexedDB に書く（db は db.js の openDb の戻り値）
+import { areaOf } from './stats.js';
+
+export const PACK_FORMAT = 1;
+export const MAX_QUESTIONS = 20000;
+export const MAX_TEXT = 20000;
+export const MAX_OPTIONS = 10;
+const MAX_ERRORS = 30;
+
+const PACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const QUESTION_KEYS = ['id', 't', 'k', 'q', 'c', 'o', 'a', 'e', 'w', 'n', 'fix'];
+const EXAM_TEXT_KEYS = ['title', 'subtitle', 'passNote', 'distNote'];
+const EXAM_KEYS = [...EXAM_TEXT_KEYS, 'limitMin', 'pass', 'areas', 'topics', 'weights', 'key'];
+
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const isText = (v, { empty = false } = {}) => typeof v === 'string' && v.length <= MAX_TEXT && (empty || v.trim() !== '');
+
+/**
+ * パックを検証する。
+ * @param {string|object} raw JSON の文字列か、読み込んだオブジェクト
+ * @returns {{ ok: true, pack: object, warnings: string[] } | { ok: false, errors: string[], warnings: string[] }}
+ */
+export function validatePack(raw) {
+  const errors = [];
+  const warnings = [];
+  const err = (m) => {
+    if (errors.length < MAX_ERRORS) errors.push(m);
+    else if (errors.length === MAX_ERRORS) errors.push('（ほかにもまちがいがあります）');
+  };
+  const fail = () => ({ ok: false, errors, warnings });
+
+  let src = raw;
+  if (typeof raw === 'string') {
+    try {
+      src = JSON.parse(raw.replace(/^﻿/, ''));
+    } catch (e) {
+      err(`JSON として読めません（${e.message}）`);
+      return fail();
+    }
+  }
+  if (!isObj(src)) {
+    err('問題パックの形ではありません（いちばん外側が { } のオブジェクトではない）');
+    return fail();
+  }
+  if (src.format !== PACK_FORMAT) err(`format が ${PACK_FORMAT} ではありません（${JSON.stringify(src.format)}）`);
+  if (typeof src.id !== 'string' || !PACK_ID_RE.test(src.id)) err('id は、半角の小文字・数字・ - ・ _ で64文字まで（例 html5-lv2）');
+  if (!isText(src.title) || src.title.length > 200) err('title（パックの名前）がないか、長すぎます');
+  if (!(isText(src.version) || (typeof src.version === 'number' && Number.isFinite(src.version)))) err('version がありません（文字列か数）');
+  const exam = validateExam(src.exam, err, warnings);
+  if (!Array.isArray(src.sets) || !src.sets.length) err('sets（問題のセット）がありません');
+  if (errors.length) return fail();
+
+  const pack = { format: PACK_FORMAT, id: src.id, title: src.title.trim(), version: String(src.version), exam, sets: [] };
+  const seenQid = new Set();
+  const seenSet = new Set();
+  const unknown = new Set();
+  let total = 0;
+  src.sets.forEach((set, si) => {
+    const where = `セット${si + 1}`;
+    if (!isObj(set) || !isText(set.name) || set.name.length > 200) return err(`${where}：name（セットの名前）がありません`);
+    const name = set.name.trim();
+    if (seenSet.has(name)) err(`${where}：セットの名前「${name}」が重複しています`);
+    seenSet.add(name);
+    if (!Array.isArray(set.qs) || !set.qs.length) return err(`「${name}」：qs（問題）がありません`);
+    total += set.qs.length;
+    if (total > MAX_QUESTIONS) return err(`問題が多すぎます（${MAX_QUESTIONS}問まで）`);
+    const qs = [];
+    set.qs.forEach((q, qi) => {
+      const clean = validateQuestion(q, { packId: pack.id, exam, where: `「${name}」の${qi + 1}問目`, err, unknown });
+      if (!clean) return;
+      if (seenQid.has(clean.id)) err(`「${name}」の${qi + 1}問目：問題ID ${clean.id} が重複しています`);
+      seenQid.add(clean.id);
+      qs.push(clean);
+    });
+    pack.sets.push({ name, qs });
+  });
+  if (unknown.size) warnings.push(`知らない項目を無視しました：${[...unknown].join('、')}`);
+  return errors.length ? fail() : { ok: true, pack, warnings };
+}
+
+function validateExam(exam, err, warnings) {
+  if (!isObj(exam)) {
+    err('exam（試験の設定）がありません');
+    return null;
+  }
+  const out = {};
+  for (const k of EXAM_TEXT_KEYS) {
+    if (exam[k] === undefined) continue;
+    if (isText(exam[k], { empty: true })) out[k] = exam[k];
+    else err(`exam.${k} は文字列にしてください`);
+  }
+  if (exam.limitMin !== undefined) {
+    if (typeof exam.limitMin === 'number' && exam.limitMin > 0 && exam.limitMin <= 1440) out.limitMin = exam.limitMin;
+    else err('exam.limitMin（制限時間・分）は 1〜1440 の数にしてください');
+  }
+  if (exam.pass !== undefined) {
+    if (typeof exam.pass === 'number' && exam.pass > 0 && exam.pass <= 1) out.pass = exam.pass;
+    else err('exam.pass（合格の目安）は 0 より大きく 1 以下の数にしてください（例 0.7）');
+  }
+
+  out.areas = [];
+  if (!Array.isArray(exam.areas) || !exam.areas.length) err('exam.areas（大分類）がありません');
+  else {
+    const seen = new Set();
+    exam.areas.forEach((a, i) => {
+      if (!Array.isArray(a) || !isText(a[0]) || !isText(a[1]) || (a[2] !== undefined && typeof a[2] !== 'string')) {
+        return err(`exam.areas の${i + 1}番目は [頭のID, 名前, 色(省略可)] にしてください`);
+      }
+      if (seen.has(a[0])) err(`exam.areas：頭のID「${a[0]}」が重複しています`);
+      seen.add(a[0]);
+      out.areas.push(a[2] === undefined ? [a[0], a[1]] : [a[0], a[1], a[2]]);
+    });
+  }
+
+  out.topics = {};
+  if (exam.topics !== undefined) {
+    if (!isObj(exam.topics)) err('exam.topics（小分類）は { "ID": "名前" } にしてください');
+    else {
+      for (const [id, name] of Object.entries(exam.topics)) {
+        if (!isText(name)) err(`exam.topics の「${id}」に名前がありません`);
+        else if (out.areas.length && !areaOf(id, out.areas)) err(`exam.topics の「${id}」が、どの大分類にも入りません`);
+        else out.topics[id] = name;
+      }
+    }
+  }
+
+  out.weights = {};
+  if (exam.weights !== undefined) {
+    if (!isObj(exam.weights)) err('exam.weights（重要度）は { "小分類ID": 数 } にしてください');
+    else {
+      for (const [id, w] of Object.entries(exam.weights)) {
+        if (typeof w !== 'number' || !Number.isFinite(w) || w < 0) err(`exam.weights の「${id}」は 0 以上の数にしてください`);
+        else if (Object.keys(out.topics).length && !(id in out.topics)) warnings.push(`exam.weights の「${id}」は小分類にないので、使いません`);
+        else out.weights[id] = w;
+      }
+    }
+  }
+  for (const k of Object.keys(exam)) if (!EXAM_KEYS.includes(k)) warnings.push(`exam の知らない項目「${k}」を無視しました`);
+  return out;
+}
+
+function validateQuestion(q, { packId, exam, where, err, unknown }) {
+  if (!isObj(q)) {
+    err(`${where}：問題の形ではありません`);
+    return null;
+  }
+  const at = typeof q.id === 'string' ? `${where}（${q.id}）` : where;
+  let bad = false;
+  const e = (m) => {
+    bad = true;
+    err(`${at}：${m}`);
+  };
+  for (const k of Object.keys(q)) if (!QUESTION_KEYS.includes(k)) unknown.add(k);
+
+  if (typeof q.id !== 'string' || !q.id.startsWith(`${packId}:`) || q.id.length <= packId.length + 1 || q.id.length > 200) {
+    e(`id（問題ID）は「${packId}:」で始まる文字列にしてください`);
+  }
+  if (!isText(q.t)) e('t（小分類ID）がありません');
+  else if (Object.keys(exam.topics).length && !(q.t in exam.topics)) e(`小分類「${q.t}」が exam.topics にありません`);
+  else if (!areaOf(q.t, exam.areas)) e(`小分類「${q.t}」が、どの大分類にも入りません`);
+  if (!['s', 'm', 'w'].includes(q.k)) e('k（形式）は s・m・w のどれか');
+  if (!isText(q.q)) e('q（問題文）がありません');
+  for (const k of ['c', 'e', 'n']) if (q[k] !== undefined && !isText(q[k], { empty: true })) e(`${k} は文字列にしてください`);
+  if (q.fix !== undefined && typeof q.fix !== 'boolean') e('fix は true か false');
+
+  const out = { id: q.id, t: q.t, k: q.k, q: q.q };
+  if (q.c !== undefined) out.c = q.c;
+
+  if (q.k === 's' || q.k === 'm') {
+    const o = q.o;
+    if (!Array.isArray(o) || o.length < 2 || o.length > MAX_OPTIONS || !o.every((x) => isText(x))) {
+      e(`o（選択肢）は2〜${MAX_OPTIONS}個の文字列にしてください`);
+    } else {
+      out.o = o;
+      const a = q.a;
+      const okIdx = Array.isArray(a) && a.length > 0 && a.every((x) => Number.isInteger(x) && x >= 0 && x < o.length) && new Set(a).size === a.length;
+      if (!okIdx) e('a（正解）は、選択肢の番号（0始まり）の配列にしてください（重複なし）');
+      else if (q.k === 's' && a.length !== 1) e('単一選択（s）の正解は1つにしてください');
+      else out.a = [...a].sort((x, y) => x - y);
+      if (q.w !== undefined) {
+        if (!Array.isArray(q.w) || q.w.length !== o.length || !q.w.every((x) => isText(x, { empty: true }))) e('w（選択肢ごとの解説）は、選択肢と同じ数の文字列にしてください');
+        else out.w = q.w;
+      }
+    }
+  } else if (q.k === 'w') {
+    if (!Array.isArray(q.a) || !q.a.length || !q.a.every((x) => isText(x))) e('記述（w）の a（正解）は、受け付ける文字列の配列にしてください');
+    else out.a = q.a;
+  }
+
+  if (q.e !== undefined) out.e = q.e;
+  if (q.n !== undefined) out.n = q.n;
+  if (q.fix !== undefined) out.fix = q.fix;
+  return bad ? null : out;
+}
+
+/**
+ * 検証済みのパック → 保存する形（packs ストアの1件と、questions ストアの問題）
+ * @returns {{ pack: object, questions: object[] }}
+ */
+export function packToRecords(pack, { now = Date.now() } = {}) {
+  const questions = [];
+  for (const set of pack.sets) {
+    set.qs.forEach((q, i) => {
+      const { id, ...body } = q;
+      questions.push({ qid: id, packId: pack.id, setName: set.name, no: i + 1, order: questions.length, removed: false, ...body });
+    });
+  }
+  return {
+    pack: {
+      id: pack.id,
+      title: pack.title,
+      version: pack.version,
+      importedAt: now,
+      exam: pack.exam,
+      sets: pack.sets.map((s) => ({ name: s.name, count: s.qs.length })),
+    },
+    questions,
+  };
+}
+
+/**
+ * 取り込みの計画（保存はしない）。同じ qid の問題は中身だけ上書き（履歴はそのまま結びつく）。
+ * パックから消えた問題は消さずに removed: true にする（履歴ごと残す）
+ * @param {object} pack validatePack が返したパック
+ * @param {object[]} existing 保存してある、同じ packId の問題
+ */
+export function planPackImport(pack, existing, { now = Date.now() } = {}) {
+  const rec = packToRecords(pack, { now });
+  const old = new Map(existing.map((q) => [q.qid, q]));
+  const next = new Set(rec.questions.map((q) => q.qid));
+  let added = 0;
+  let updated = 0;
+  let unchanged = 0;
+  for (const q of rec.questions) {
+    const prev = old.get(q.qid);
+    if (!prev) added += 1;
+    else if (sameQuestion(prev, q)) unchanged += 1;
+    else updated += 1;
+  }
+  const removedQs = existing.filter((q) => !next.has(q.qid)).map((q) => ({ ...q, removed: true }));
+  return {
+    pack: rec.pack,
+    questions: [...rec.questions, ...removedQs],
+    summary: { isUpdate: existing.length > 0, added, updated, unchanged, removed: removedQs.filter((q) => !old.get(q.qid).removed).length, total: rec.questions.length },
+  };
+}
+
+// 中身が同じか（並び順・removed の印は比べない）
+function sameQuestion(a, b) {
+  const pick = (q) => JSON.stringify(QUESTION_KEYS.filter((k) => k !== 'id').map((k) => q[k]).concat([q.setName, q.no]));
+  return pick(a) === pick(b) && !a.removed;
+}
+
+/**
+ * パックを取り込む（検証 → IndexedDB に書く）
+ * @param {object} db db.js の openDb の戻り値
+ * @param {string|object} raw パックの JSON
+ */
+export async function importPack(db, raw, { now = Date.now() } = {}) {
+  const v = validatePack(raw);
+  if (!v.ok) return v;
+  const existing = await db.getAllByIndex('questions', 'packId', v.pack.id);
+  const plan = planPackImport(v.pack, existing, { now });
+  await db.write(['packs', 'questions'], (tx) => {
+    tx.put('packs', plan.pack);
+    for (const q of plan.questions) tx.put('questions', q);
+  });
+  return { ok: true, packId: v.pack.id, title: v.pack.title, warnings: v.warnings, ...plan.summary };
+}

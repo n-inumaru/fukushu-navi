@@ -1,0 +1,7 @@
+# 公開しないもの
+CLAUDE.md
+docs/
+node_modules/
+*.log
+# 本物の問題パックは入れない（入れてよいのは samples/ の架空のパックだけ）
+*.pack.json
