@@ -10,9 +10,11 @@ import { setupDialogs, closeSheet, alertDialog, toast } from './ui.js';
 import { createTodayView } from './views/today.js';
 import { createQuestionsView } from './views/questions.js';
 import { createSettingsView } from './views/settings.js';
+import { createMockView } from './views/mock.js';
 import { createQuiz } from './quiz.js';
+import { createMockExam } from './mock-exam.js';
 
-export const APP_VERSION = '0.3.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.4.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -62,6 +64,8 @@ const ctx = {
   },
   startQuiz: (opts) => quiz.start(opts),
   startQueue: (opts) => quiz.startQueue(opts),
+  startMock: (opts) => exam.begin(opts),
+  showMockResult: (runId) => exam.showResult(runId),
   importPackText,
   requestPersist,
   appVersion: APP_VERSION,
@@ -70,7 +74,12 @@ const ctx = {
 const todayView = createTodayView(ctx);
 const questionsView = createQuestionsView(ctx);
 const settingsView = createSettingsView(ctx);
+const mockView = createMockView(ctx);
 const quiz = createQuiz(ctx);
+const exam = createMockExam(ctx);
+
+/** 画面いっぱいに出しているもの（練習・今日の復習の出題、模試）。なければ null */
+const fullscreen = () => (quiz.isActive() ? quiz : exam.isActive() ? exam : null);
 
 // =====================================================================
 // 画面の描き分け
@@ -80,10 +89,10 @@ let renderSeq = 0;
 
 async function render() {
   const seq = ++renderSeq;
-  const inQuiz = quiz.isActive();
-  document.body.classList.toggle('in-quiz', inQuiz);
-  if (inQuiz) {
-    quiz.render($('#view'));
+  const full = fullscreen();
+  document.body.classList.toggle('in-quiz', !!full);
+  if (full) {
+    full.render($('#view'));
     return;
   }
   for (const b of $$('.tabbar [data-tab]')) {
@@ -94,22 +103,22 @@ async function render() {
   try {
     if (state.tab === 'today') screen = await todayView.screen();
     else if (state.tab === 'questions') screen = await questionsView.screen();
+    else if (state.tab === 'mock') screen = await mockView.screen();
     else if (state.tab === 'settings') screen = await settingsView.screen();
     else screen = placeholder(state.tab);
   } catch (e) {
     console.error(e);
     screen = { title: TABS[state.tab], html: `<div class="warn">${icon('alert')}<span>読み込めませんでした。アプリを開き直してください。</span></div>` };
   }
-  if (seq !== renderSeq) return; // 読み込みの間に、別の画面に切り替わった
+  if (seq !== renderSeq || fullscreen()) return; // 読み込みの間に、別の画面に切り替わった
   $('#page-title').textContent = screen.title || state.settings.appName;
   $('.topbar-back').hidden = !screen.back;
   $('#view').innerHTML = screen.html;
 }
 
-/** まだ作っていないタブ（模試・分析） */
+/** まだ作っていないタブ（分析） */
 function placeholder(tab) {
   const info = {
-    mock: ['timer', '本番形式の模試（制限時間・採点・見直し）がここでできるようになります。'],
     stats: ['chart', '分野ごとの正答率・弱点・この1か月の推移がここに出ます。'],
   }[tab];
   return {
@@ -209,9 +218,10 @@ function requestPersist() {
 async function onClick(e) {
   const t = e.target;
   if (!state.db) return;
-  if (quiz.isActive()) {
+  const full = fullscreen();
+  if (full) {
     const b = t.closest('[data-action]');
-    if (b) quiz.onAction(b);
+    if (b) full.onAction(b);
     return;
   }
   const tab = t.closest('.tabbar [data-tab]');
@@ -228,9 +238,10 @@ async function onClick(e) {
   const btn = t.closest('[data-action]');
   if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
   if (btn.dataset.action === 'close-sheet') closeSheet();
-  else if (btn.dataset.action === 'back') questionsView.back();
+  else if (btn.dataset.action === 'back') (state.tab === 'mock' ? mockView : questionsView).back();
   else if (state.tab === 'today') todayView.onAction(btn);
   else if (state.tab === 'questions') questionsView.onAction(btn);
+  else if (state.tab === 'mock') mockView.onAction(btn);
   else if (state.tab === 'settings') settingsView.onAction(btn);
 }
 
@@ -243,11 +254,15 @@ function onChange(e) {
   } else if (t.id === 'day-start') settingsView.onDayStart(t.value);
 }
 
-/** スマホの「戻る」：積んだ段（パックの中・出題中）から1つ戻る */
+/** スマホの「戻る」：積んだ段（パックの中・模試のセット・出題中・模試を解いている間）から1つ戻る */
 function onPopState() {
   const level = history.state?.level ?? null;
   if (quiz.isActive() && level !== 'quiz') quiz.close();
-  if (!level) questionsView.closePack();
+  if (exam.isActive() && level !== 'mock') exam.close();
+  if (!level) {
+    questionsView.closePack();
+    mockView.closeSet();
+  }
   render();
 }
 
@@ -262,18 +277,24 @@ function registerServiceWorker() {
 
 async function init() {
   for (const el of $$('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
+  // 開き直したとき、ブラウザは前の履歴の段（パックの中・模試のセットなど）を覚えているが、画面は一覧から始まる。
+  // 段が残っていると「戻る」で一覧に戻れないので、消しておく
+  if (history.state?.level) history.replaceState(null, '');
   applyTheme(state.settings.theme);
   setupDialogs();
   document.addEventListener('click', onClick);
   document.addEventListener('change', onChange);
-  document.addEventListener('input', (e) => quiz.isActive() && quiz.onInput(e));
-  document.addEventListener('keydown', (e) => quiz.isActive() && quiz.onKeydown(e));
-  document.addEventListener('focusin', (e) => quiz.isActive() && quiz.onFocusIn(e));
+  document.addEventListener('input', (e) => fullscreen()?.onInput(e));
+  document.addEventListener('keydown', (e) => fullscreen()?.onKeydown(e));
+  document.addEventListener('focusin', (e) => fullscreen()?.onFocusIn(e));
   window.addEventListener('popstate', onPopState);
-  // 開いたまま日付が変わったとき（ホーム画面から戻ったとき）に、今日タブを数え直す
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.db && state.tab === 'today' && !quiz.isActive()) render();
+    // 模試の時間は、アプリを開いている間だけ進める（離れたら止めて、途中保存）
+    exam.onVisibility(document.hidden);
+    // 開いたまま日付が変わったとき（ホーム画面から戻ったとき）に、今日タブを数え直す
+    if (!document.hidden && state.db && state.tab === 'today' && !fullscreen()) render();
   });
+  window.addEventListener('pagehide', () => exam.onVisibility(true));
   registerServiceWorker();
   $('#app').hidden = false;
   try {

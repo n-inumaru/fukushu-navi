@@ -1,4 +1,5 @@
-// 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定）。架空のパックだけを使う
+// 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
+// フェーズ4：模試（タイマー・問題の行き来・見直し・途中保存と再開・採点・時間切れ・時間制限なし）。架空のパックだけを使う
 // 実行：npm run e2e（インストール済みの Chrome を使う。スクリーンショットは引数のフォルダー、なければ一時フォルダーの study-e2e）
 import { chromium } from 'playwright-core';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -9,7 +10,7 @@ import { startServer, PREFIX } from './serve.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'study-e2e', 'main');
 mkdirSync(OUT, { recursive: true });
-const PORT = 8134;
+const PORT = Number(process.env.E2E_PORT) || 8134;
 const server = await startServer(PORT);
 const BASE = `http://localhost:${PORT}${PREFIX}`;
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -175,14 +176,12 @@ ok((await page.locator('.tabbar [data-tab]').allInnerTexts()).map((s) => s.trim(
 ok((await text('.empty h2')) === '問題パックがありません', '今日タブ：パックがないときの案内');
 await auditOk('今日タブ（空）');
 await shot('today-empty');
-for (const [tab, title] of [
-  ['mock', '模試'],
-  ['stats', '分析'],
-]) {
-  await page.click(`[data-tab="${tab}"]`);
-  await page.waitForFunction((t) => document.getElementById('page-title').textContent === t, title);
-  ok((await text('.empty h2')) === '準備中', `${title}タブは「準備中」`);
-}
+await page.click('[data-tab="mock"]');
+await page.waitForFunction(() => document.getElementById('page-title').textContent === '模試');
+ok((await text('.empty h2')) === '問題パックがありません', '模試タブ：パックがないときの案内');
+await page.click('[data-tab="stats"]');
+await page.waitForFunction(() => document.getElementById('page-title').textContent === '分析');
+ok((await text('.empty h2')) === '準備中', '分析タブは「準備中」');
 await page.click('[data-tab="questions"]');
 await page.waitForSelector('.empty h2:text("問題パックがありません")');
 ok(true, '問題タブ：パックがないときの案内が出る');
@@ -703,6 +702,313 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   ok((await flat('.today-count')) === '0／15問', '区切りを0時にすると 12/7 になり 0／15問');
   ok((await numOf('.streak-num')) === 1 && (await t('.streak-sub')) === '今日解くと続きます', '連続 1日（12/6 に解いた）');
   await tc.close();
+}
+
+// ---------------------------------------------------------------
+// フェーズ4：模試。時計は install して自然に進め、fastForward で時間を飛ばす（タイマー・時間切れを確かめる）
+{
+  const mc = await browser.newContext(DEVICE);
+  const mp = await mc.newPage();
+  await mp.clock.install({ time: new Date('2026-12-03T21:00:00+09:00') });
+  watch(mp, '(mock)');
+  const t = (sel) => text(sel, mp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const qno = () => t('.mock-qno');
+  const curQ = async () => {
+    const qid = await mp.getAttribute('.q-card', 'data-qid');
+    return (await idb('questions', mp)).find((x) => x.qid === qid);
+  };
+  /** いまの問題に答える（right＝正解／false＝誤り）。答えた問題の qid */
+  const mAnswer = async (right = true) => {
+    const q = await curQ();
+    if (q.k === 'w') await mp.fill('#written', right ? q.a[0] : 'ちがう');
+    else {
+      const js = right ? q.a : [q.o.findIndex((_, j) => !q.a.includes(j))];
+      for (const j of js) await mp.click(`.choices [data-ch="${j}"]`);
+    }
+    return q.qid;
+  };
+  const mNext = async () => {
+    const before = await qno();
+    await mp.click('[data-action="mock-next"]');
+    await mp.waitForFunction((b) => document.querySelector('.mock-qno')?.innerText !== b, before);
+  };
+  const flag = async () => {
+    const before = await mp.getAttribute('[data-action="mock-flag"]', 'aria-pressed');
+    await mp.click('[data-action="mock-flag"]');
+    await mp.waitForFunction((b) => document.querySelector('[data-action="mock-flag"]').getAttribute('aria-pressed') !== b, before);
+  };
+  /** タイマーの表示（「08:00」）→ 秒 */
+  const timerSec = async () => {
+    const [m, s] = (await t('#mock-timer')).split(':').map(Number);
+    return m * 60 + s;
+  };
+  const openSet = async (packId, setName) => {
+    await mp.click('[data-tab="mock"]');
+    await mp.waitForSelector(`.row-btn[data-action="open-set"][data-pack="${packId}"]`);
+    await mp.click(`.row-btn[data-action="open-set"][data-pack="${packId}"][data-set="${setName}"]`);
+    await mp.waitForFunction((n) => document.getElementById('page-title').textContent === n, setName);
+  };
+  const progressOf = () => mp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:mock') || 'null'));
+
+  step('模試タブ：パックのセットの一覧（問題数・制限時間・合格の目安）');
+  await mp.goto(BASE);
+  await mp.waitForSelector('#app:not([hidden])');
+  await mp.click('[data-tab="settings"]');
+  await mp.waitForSelector('[data-action="import-pack"]');
+  await mp.setInputFiles('#pack-file', SAMPLE);
+  await answer(true, mp);
+  await mp.setInputFiles('#pack-file', { name: 'e2e.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(E2E_PACK)) });
+  await answer(true, mp);
+  await mp.click('[data-tab="mock"]');
+  await mp.waitForSelector('.row-btn[data-action="open-set"]');
+  ok((await mp.locator('.section-title').allInnerTexts()).join('/') === 'サンプル問題パック（架空）/テスト用パック（架空・コードつき）', 'パックごとに見出し');
+  ok((await mp.locator('.row-btn[data-action="open-set"]').count()) === 3, 'セットは3つ（サンプル1・セットA・セットB）');
+  const row1 = await t('.row-btn[data-set="サンプル1"]');
+  ok(row1.includes('10問・10分・合格の目安 70%') && row1.includes('未'), `サンプル1：10問・10分・合格の目安 70%・未（${row1.replace(/\n/g, ' ')}）`);
+  ok((await t('.row-btn[data-set="セットA"]')).includes('時間制限なし'), '制限時間のないパック：時間制限なし');
+  await auditOk('模試タブ', mp);
+  await noSideScroll('模試タブ', mp);
+  await shot('mock-list', true, mp);
+
+  step('セットの画面 → 始める：タイマー 10:00・Q1／10・タブを隠す');
+  await openSet('sample', 'サンプル1');
+  ok(await mp.isVisible('.topbar-back'), '戻るボタンが出る');
+  ok((await flat('.mock-info')).includes('合格の目安70%（7問）'), '合格の目安 70%（7問）');
+  await auditOk('模試のセット', mp);
+  await shot('mock-set', true, mp);
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  ok(await mp.isHidden('.tabbar'), '解いている間は下のタブを隠す');
+  ok((await t('#mock-timer')) === '10:00', 'タイマー 10:00');
+  ok((await flat('.mock-qno')) === 'Q1／10', 'Q1／10');
+  ok((await mp.locator('[data-action="check"]').count()) === 0, '答え合わせのボタンはない（最後にまとめて採点）');
+  ok((await mp.getAttribute('[data-action="mock-prev"]', 'aria-disabled')) === 'true', '1問目では「前へ」は押せない');
+  await auditOk('模試（解いている間）', mp);
+  await noSideScroll('模試（解いている間）', mp);
+  await shot('mock-q1', false, mp);
+
+  step('答える・見直しの印・前へ／次へ・時間が進む');
+  const ids = [];
+  ids.push(await mAnswer(true)); // Q1 正解
+  ok((await mp.locator('.explain').count()) === 0, '選んでも正誤は出ない');
+  await mNext();
+  ids.push(await mAnswer(true)); // Q2 正解＋見直し
+  await flag();
+  ok((await mp.getAttribute('[data-action="mock-flag"]', 'aria-pressed')) === 'true', '見直しの印がつく');
+  await mNext();
+  ok((await mp.getAttribute('#written', 'inputmode')) === 'email', 'Q3：記述（英字のキーボード）');
+  ids.push(await mAnswer(true)); // Q3 記述・正解
+  await mNext();
+  ids.push(await mAnswer(false)); // Q4 誤り
+  await mp.click('[data-action="mock-prev"]');
+  await mp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q3'));
+  ok((await mp.inputValue('#written')) === '0.3', '前の問題に戻ると、入力した答えが残っている');
+  await mNext();
+  await mNext();
+  ids.push((await curQ()).qid); // Q5 答えない＋見直し
+  await flag();
+  await mp.clock.fastForward('02:00');
+  await mp.waitForFunction(() => document.getElementById('mock-timer')?.innerText.startsWith('0'));
+  const sec1 = await timerSec();
+  ok(sec1 <= 481 && sec1 >= 470, `2分たつと残り約8分（${await t('#mock-timer')}）`);
+  ok((await flat('.mock-list-btn')).includes('回答済み4／10・見直し2'), '一覧のボタン：回答済み 4／10・見直し 2');
+  await shot('mock-q5-flag', false, mp);
+
+  step('中断（×）→ 途中保存。閉じている間は時間が止まる。開き直して「続きから」');
+  await mp.click('[data-action="mock-exit"]');
+  await mp.waitForSelector('.mock-resume');
+  ok((await t('#toast')).includes('途中まで保存しました'), '中断：途中まで保存したと知らせる');
+  ok((await t('.mock-resume')).replace(/\s/g, '').includes('回答済み4／10問・見直し2問'), 'セットの画面に「途中から」（回答済み 4／10・見直し 2）');
+  const pg = Object.values(await progressOf())[0];
+  ok(pg && Object.keys(pg.answers).length === 4 && pg.flags.length === 2 && pg.idx === 4, '途中保存：答え4つ・印2つ・いまの問題は5問目');
+  ok((await idb('attempts', mp)).length === 0, '採点するまで、解いた記録は作らない');
+  await auditOk('模試のセット（途中）', mp);
+  await shot('mock-resume', true, mp);
+  await mp.clock.fastForward('30:00'); // 閉じている間の30分は数えない
+  await mp.reload();
+  await mp.waitForSelector('#app:not([hidden])');
+  await openSet('sample', 'サンプル1');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  ok((await flat('.mock-qno')) === 'Q5／10', '続きから：5問目から');
+  ok((await mp.getAttribute('[data-action="mock-flag"]', 'aria-pressed')) === 'true', '見直しの印も残っている');
+  const sec2 = await timerSec();
+  ok(Math.abs(sec2 - sec1) <= 2, `閉じている間は時間が止まっていた（残り ${await t('#mock-timer')}）`);
+
+  step('問題一覧（シート）：回答済み・見直しの印・番号で移る');
+  await mp.click('[data-action="mock-palette"]');
+  await mp.waitForFunction(() => document.getElementById('sheet').open);
+  ok((await mp.locator('.pal-cell').count()) === 10, '番号が10個');
+  ok((await mp.locator('.pal-cell.is-done').count()) === 4 && (await mp.locator('.pal-cell.is-flag').count()) === 2, '回答済み4・見直し2の印');
+  ok((await mp.getAttribute('.pal-cell[data-i="4"]', 'aria-current')) === 'true', 'いまの問題（5）に印');
+  await auditOk('問題一覧', mp);
+  await shot('mock-palette', false, mp);
+  await mp.click('.pal-cell[data-i="0"]');
+  await mp.waitForFunction(() => !document.getElementById('sheet').open && document.querySelector('.mock-qno')?.innerText.startsWith('Q1'));
+  const q1 = (await idb('questions', mp)).find((x) => x.qid === ids[0]);
+  ok((await mp.getAttribute(`.choices [data-ch="${q1.a[0]}"]`, 'aria-pressed')) === 'true', 'Q1 に移ると、選んだ答えが残っている');
+  await mp.click('[data-action="mock-palette"]');
+  await mp.waitForFunction(() => document.getElementById('sheet').open);
+  await mp.click('.pal-cell[data-i="5"]');
+  await mp.waitForFunction(() => !document.getElementById('sheet').open && document.querySelector('.mock-qno')?.innerText.startsWith('Q6'));
+
+  step('Q6〜Q9 を正解、Q10 は答えずに採点（確認 → 解き続ける → 採点する）');
+  for (let i = 6; i <= 9; i += 1) {
+    ids.push(await mAnswer(true));
+    await mNext();
+  }
+  ids.push((await curQ()).qid); // Q10 答えない
+  ok((await mp.locator('[data-action="mock-next"]').count()) === 0 && (await mp.locator('[data-action="mock-finish"]').count()) === 1, '最後の問題では「次へ」でなく「採点する」');
+  await mp.click('.quiz-actions [data-action="mock-finish"]');
+  await modalOpen(mp);
+  const askText = await t('#modal');
+  ok(askText.includes('未回答 2問') && askText.includes('見直しの印 2問'), '採点の確認：未回答 2問・見直しの印 2問');
+  await shot('mock-confirm', false, mp);
+  await answer(false, mp);
+  ok(await mp.isVisible('.mock-exam'), '「解き続ける」で戻れる');
+  await mp.click('.quiz-actions [data-action="mock-finish"]');
+  await answer(true, mp);
+  await mp.waitForSelector('.mock-result');
+
+  step('採点の結果：得点・合格の目安・分野別・解説。attempts・srs・runs に保存（mode=mock）');
+  ok((await flat('.result-score')) === '7／10問', '7／10問');
+  ok((await t('.mock-verdict')).includes('届いています'), '合格の目安（70%＝7問）に届いている');
+  ok((await mp.locator('.mock-bar > i').count()) === 1, '合格の目安の線');
+  ok((await mp.locator('.area-row').count()) === 2, '分野別の正答率（2分野）');
+  ok((await t('.mock-time')).includes('使った時間') && !(await t('.mock-time')).includes('時間切れ'), '使った時間');
+  ok((await mp.locator('.rv-item').count()) === 10, '解説：10問');
+  await auditOk('模試の結果', mp);
+  await noSideScroll('模試の結果', mp);
+  await shot('mock-result', true, mp);
+  await mp.click('[data-action="mock-filter"][data-v="ng"]');
+  await mp.waitForFunction(() => document.querySelectorAll('.rv-item').length === 3);
+  ok(true, '不正解だけ：3問（誤り1・未回答2）');
+  ok((await mp.locator('.rv-item .result-mark').allInnerTexts()).filter((x) => x.includes('未回答')).length === 2, '答えなかった問題は「未回答」');
+  await mp.click('[data-action="mock-filter"][data-v="flag"]');
+  await mp.waitForFunction(() => document.querySelectorAll('.rv-item').length === 2);
+  ok(true, '見直しの印：2問');
+  await mp.click('.rv-item summary');
+  await mp.waitForSelector('.rv-item[open] .explain');
+  ok((await mp.locator('.rv-item[open] .choice.is-right').count()) >= 1, '開くと、正解の印つきの選択肢と解説');
+  await shot('mock-result-explain', true, mp);
+  const mAtt = await idb('attempts', mp);
+  const runId = mAtt[0]?.runId;
+  ok(mAtt.length === 10 && mAtt.every((a) => a.mode === 'mock' && a.runId === runId && runId.startsWith('mock:')), '記録10件（答えなかった問題も）・mode=mock・同じ回');
+  ok(mAtt.filter((a) => a.result === 'ng').length === 3, '不正解3件（未回答は不正解）');
+  const mRuns = await idb('runs', mp);
+  ok(mRuns.length === 1 && mRuns[0].mode === 'mock' && mRuns[0].setName === 'サンプル1' && mRuns[0].score === 7 && mRuns[0].total === 10 && mRuns[0].passed === true, '模試の回を保存（7／10・合格の目安に届いた）');
+  const mSrs = new Map((await idb('srs', mp)).map((s) => [s.qid, s]));
+  ok(mSrs.size === 10, '全問に間隔反復の状態');
+  ok(mSrs.get(ids[0]).due === '2026-12-06', '正解・印なし → 自信あり（3日後）');
+  ok(mSrs.get(ids[1]).due === '2026-12-04', '正解・見直しの印 → あやふや（明日）');
+  ok(mSrs.get(ids[3]).due === '2026-12-04' && mSrs.get(ids[4]).due === '2026-12-04' && mSrs.get(ids[9]).due === '2026-12-04', '間違えた・答えなかった問題 → 明日の復習に出る');
+  ok((await progressOf()) === null, '採点したら途中保存は消える');
+
+  step('結果から：間違えた3問を練習で解き直す → やめるとセットの画面に戻る');
+  await mp.click('[data-action="mock-retry-wrong"]');
+  await mp.waitForSelector('.quiz .q-card');
+  ok((await t('.quiz-label')) === 'サンプル1（間違えた問題）' && (await t('.quiz-count')) === '1 / 3', '練習モード：サンプル1（間違えた問題）1 / 3');
+  await mp.click('[data-action="quiz-exit"]');
+  await mp.waitForSelector('[data-action="mock-result"]');
+  ok((await t('#page-title')) === 'サンプル1', 'やめるとセットの画面');
+  ok((await mp.locator('[data-action="mock-result"]').count()) === 1 && (await t('[data-action="mock-result"]')).includes('7／10問（70%）'), '結果の履歴：7／10問（70%）');
+  await shot('mock-history', true, mp);
+  await mp.click('[data-action="mock-result"]');
+  await mp.waitForSelector('.mock-result');
+  ok((await flat('.result-score')) === '7／10問' && (await mp.locator('.rv-item').count()) === 10, '履歴から、同じ結果と解説を見られる');
+  await mp.click('.quiz-bar [data-action="mock-exit"]');
+  await mp.waitForSelector('[data-action="mock-result"]');
+  await mp.click('[data-action="back"]');
+  await mp.waitForSelector('.row-btn[data-action="open-set"]');
+  ok((await t('.row-btn[data-set="サンプル1"]')).includes('70%'), '一覧に前回の正答率');
+  await mp.click('[data-tab="today"]');
+  await mp.waitForSelector('.today-goal');
+  ok((await flat('.today-count')) === '10／20問', '模試で解いた10問は、今日の達成に入る');
+
+  step('時間切れ：自動で採点する');
+  await openSet('sample', 'サンプル1');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  ok((await t('#mock-timer')) === '10:00', 'もう一度：タイマー 10:00');
+  await mAnswer(true);
+  await mp.clock.fastForward('09:00');
+  await mp.waitForFunction(() => document.getElementById('mock-timer')?.classList.contains('is-low'));
+  ok(true, '残り5分を切ると、タイマーの色が変わる');
+  await shot('mock-low', false, mp);
+  await mp.clock.fastForward('01:05');
+  await mp.waitForSelector('.mock-result');
+  ok((await t('.mock-time')).includes('時間切れで自動採点'), '時間切れで自動採点');
+  ok((await flat('.result-score')) === '1／10問' && (await t('.mock-verdict')).includes('あと6問'), '1／10問・合格の目安まで あと6問');
+  const runsT = (await idb('runs', mp)).filter((r) => r.timeUp);
+  ok(runsT.length === 1 && runsT[0].usedSec === 600 && runsT[0].passed === false, '時間切れの回：使った時間 10:00・目安に届かない');
+  await shot('mock-timeup', true, mp);
+  await mp.click('.quiz-bar [data-action="mock-exit"]');
+  await mp.waitForSelector('[data-action="mock-result"]');
+  ok((await mp.locator('[data-action="mock-result"]').count()) === 2, '結果の履歴は2回（新しい順）');
+  ok((await t('[data-action="mock-result"]')).includes('時間切れ'), '新しい回に「時間切れ」');
+
+  step('時間制限のないパック：経過時間。スマホの「戻る」で中断 → 開き直して記述の答えが残る');
+  await mp.click('[data-action="back"]');
+  await openSet('e2e', 'セットA');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  ok((await t('#mock-timer')).startsWith('経過'), 'タイマーは「経過」');
+  ok((await mp.getAttribute('#written', 'inputmode')) === null, '日本語の記述はふつうのキーボード');
+  await mp.fill('#written', 'あした');
+  await mp.focus('#written');
+  await mp.keyboard.press('Enter');
+  ok((await mp.evaluate(() => document.activeElement?.id)) !== 'written', 'Enter はキーボードを閉じるだけ');
+  await mp.goBack();
+  await mp.waitForSelector('.mock-resume');
+  ok((await t('#page-title')) === 'セットA', '「戻る」でセットの画面（途中から）');
+  await mp.reload();
+  await mp.waitForSelector('#app:not([hidden])');
+  await openSet('e2e', 'セットA');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('#written');
+  ok((await mp.inputValue('#written')) === 'あした', '開き直しても、記述の答えが残っている');
+  await mp.keyboard.press('ArrowRight'); // 入力欄の外（パソコン）：→ で次の問題
+  await mp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok(true, 'パソコンの → キーで次の問題');
+  await mAnswer(false);
+  await mp.click('.quiz-actions [data-action="mock-finish"]');
+  await answer(true, mp);
+  await mp.waitForSelector('.mock-result');
+  ok((await flat('.result-score')) === '1／2問', '1／2問');
+  ok((await t('.result-card')).includes('合格の目安がありません') && (await mp.locator('.mock-verdict').count()) === 0, '合格の目安がないパック：比べない');
+  await mp.click('.quiz-bar [data-action="mock-exit"]');
+  await mp.waitForSelector('[data-action="mock-result"]');
+
+  step('コードつきのセット：はみ出さない。途中から「最初からやり直す」（確認つき）');
+  await mp.click('[data-action="back"]');
+  await openSet('e2e', 'セットB');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.q-code');
+  await noSideScroll('模試（コードつき）', mp);
+  await mAnswer(true);
+  await mp.click('[data-action="mock-exit"]');
+  await mp.waitForSelector('.mock-resume');
+  await mp.click('[data-action="mock-restart"]');
+  await modalOpen(mp);
+  ok((await t('#modal')).includes('消えます'), 'やり直しの確認：途中の答えは消える');
+  await answer(true, mp);
+  await mp.waitForSelector('.mock-exam');
+  ok((await mp.locator('.choice.is-picked').count()) === 0 && (await flat('.mock-qno')) === 'Q1／2', '最初から（答えなし・1問目）');
+  await mp.click('[data-action="mock-exit"]');
+  await mp.waitForSelector('.mock-resume');
+
+  step('パックを削除すると、模試の回と途中保存も消える');
+  await mp.click('[data-tab="settings"]');
+  await mp.click('[data-action="delete-pack"][data-id="e2e"]');
+  await answer(true, mp);
+  await mp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 1);
+  await mp.click('[data-tab="mock"]');
+  await mp.waitForSelector('.row-btn[data-action="open-set"]');
+  ok((await mp.locator('.row-btn[data-action="open-set"]').count()) === 1, '一覧はサンプル1だけ');
+  ok(Object.values((await progressOf()) || {}).every((p) => p.packId !== 'e2e'), '削除したパックの途中保存は消える');
+  ok((await idb('runs', mp)).every((r) => r.packId !== 'e2e'), '削除したパックの模試の回も消える');
+  await mc.close();
 }
 
 console.log('\n---- コンソールのエラー・警告 ----');

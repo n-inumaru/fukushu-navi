@@ -1536,3 +1536,334 @@ body.in-quiz .toast {
 .select {
   font-size: 16px;
 }
+
+/* ---- 模試（js/views/mock.js・js/mock-exam.js） ---- */
+
+.good-text {
+  color: var(--good-ink);
+}
+
+.tag.bad {
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.tag.flag-tag {
+  background: color-mix(in srgb, #e0a100 18%, transparent);
+  color: light-dark(#8a5a00, #ffc14d);
+}
+
+.row-count.is-doing {
+  color: light-dark(#8a5a00, #ffc14d);
+}
+
+.mock-info {
+  margin-top: 8px;
+}
+
+.mock-rules {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding-left: 1.2em;
+}
+
+.mock-resume .card-sub {
+  margin-bottom: 0;
+}
+
+/* 解いている間 */
+.mock-timer {
+  min-width: 4.6em;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mock-timer.is-low {
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.mock-qhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.mock-qno {
+  font-variant-numeric: tabular-nums;
+}
+
+.mock-qno b {
+  font-size: 24px;
+}
+
+.mock-qno span {
+  color: var(--ink-2);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.flag-btn[aria-pressed="true"] {
+  border-color: #e0a100;
+  background: color-mix(in srgb, #e0a100 18%, transparent);
+  color: light-dark(#8a5a00, #ffc14d);
+}
+
+.flag-btn[aria-pressed="true"] .icon {
+  fill: currentColor;
+}
+
+.mock-list-btn {
+  justify-content: flex-start;
+  margin-top: 16px;
+}
+
+.mock-list-btn small {
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* 問題一覧（シート） */
+.pal-count {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 12px;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+
+.pal-count b {
+  color: var(--ink);
+}
+
+.pal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  gap: 6px;
+}
+
+.pal-cell {
+  position: relative;
+  min-height: 48px;
+  border: 1px solid var(--axis);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pal-cell.is-done {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.pal-cell.is-current {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.pal-cell.is-flag::after {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e0a100;
+  content: "";
+}
+
+/* 採点の結果 */
+.mock-ratio {
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
+.mock-ratio b {
+  color: var(--ink);
+}
+
+.mock-verdict {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.mock-verdict .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.mock-verdict.is-pass {
+  background: var(--good-wash);
+  color: var(--good-ink);
+}
+
+.mock-verdict.is-fail {
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.mock-bar {
+  position: relative;
+  height: 10px;
+  margin: 14px 0 6px;
+  border-radius: 5px;
+  background: var(--meter-track);
+}
+
+.mock-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+  background: var(--accent);
+}
+
+.mock-bar > i {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.result-card .hint {
+  text-align: left;
+}
+
+.mock-time {
+  margin-top: 6px;
+}
+
+.area-list {
+  display: grid;
+  gap: 12px;
+}
+
+.area-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  font-size: 14px;
+}
+
+.area-name {
+  overflow-wrap: anywhere;
+}
+
+.area-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.area-val small {
+  margin-left: 6px;
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.area-track {
+  grid-column: 1 / -1;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.area-track > span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.area-row.is-low .area-track > span {
+  background: var(--critical);
+}
+
+.rv-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rv-item {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.rv-item > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 14px;
+  list-style: none;
+}
+
+.rv-item > summary::-webkit-details-marker {
+  display: none;
+}
+
+.rv-item.is-ng .result-mark {
+  color: var(--critical-ink);
+}
+
+.rv-sum {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rv-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rv-item[open] .result-q {
+  display: none;
+}
+
+.rv-body {
+  padding: 4px 12px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.rv-body .q-meta {
+  margin-top: 12px;
+}
+
+.choices.is-review .choice {
+  cursor: default;
+}
+
+.rv-body .explain {
+  margin-top: 12px;
+}

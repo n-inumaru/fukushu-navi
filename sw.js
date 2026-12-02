@@ -2,7 +2,7 @@
 // ファイルを変えたら VERSION を上げること（上げないと、スマホに古いファイルが残る）。js/app.js の APP_VERSION も一緒に上げる。
 // 問題パック・解いた記録は IndexedDB にあるので、ここ（キャッシュ）とは関係ない。
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const CACHE = `study-navi-${VERSION}`;
 const ASSETS = [
   './',
@@ -14,10 +14,13 @@ const ASSETS = [
   './js/dates.js',
   './js/db.js',
   './js/format.js',
+  './js/mock.js',
+  './js/mock-exam.js',
   './js/grade.js',
   './js/icons.js',
   './js/packs.js',
   './js/practice.js',
+  './js/q-view.js',
   './js/queue.js',
   './js/quiz.js',
   './js/settings.js',
@@ -26,6 +29,7 @@ const ASSETS = [
   './js/theme-boot.js',
   './js/today.js',
   './js/ui.js',
+  './js/views/mock.js',
   './js/views/questions.js',
   './js/views/settings.js',
   './js/views/today.js',

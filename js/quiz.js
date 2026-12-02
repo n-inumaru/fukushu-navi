@@ -4,8 +4,9 @@
 // 採点・記録・次の状態の計算は js/grade.js・js/practice.js・js/today.js を呼ぶだけ
 
 import { practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary } from './practice.js';
-import { answerKeyboard, isAnswered, kindLabel, LETTERS, lettersOf, optionOrder, toggleChoice } from './grade.js';
-import { esc, num, richText } from './format.js';
+import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
+import { esc, num } from './format.js';
+import { choicesHtml, explainHtml, metaHtml, stemHtml, writtenHtml } from './q-view.js';
 import { icon } from './icons.js';
 import { toast } from './ui.js';
 import { reviewRun } from './today.js';
@@ -43,11 +44,15 @@ export function createQuiz(ctx) {
     };
   }
 
-  /** 練習を始める。qids を渡さなければ、範囲（scope）と「間違えた問題だけ」から決める */
-  async function start({ packId, scope, onlyWrong = false }) {
+  /**
+   * 練習を始める。qids を渡さなければ、範囲（scope）と「間違えた問題だけ」から決める。
+   * qids を渡すと、その問題（パックから消えた問題は除く）をその順に出す（模試の結果の「間違えた問題を練習で解き直す」）
+   */
+  async function start({ packId, scope, onlyWrong = false, qids: given = null }) {
     const [pack, questions, attempts] = await Promise.all([ctx.db.get('packs', packId), ctx.db.getAllByIndex('questions', 'packId', packId), ctx.db.getAll('attempts')]);
     if (!pack) return;
-    const qids = practiceList({ pack, questions, attempts, scope, onlyWrong });
+    const active = new Set(questions.filter((q) => !q.removed).map((q) => q.qid));
+    const qids = given ? given.filter((qid) => active.has(qid)) : practiceList({ pack, questions, attempts, scope, onlyWrong });
     if (!qids.length) {
       toast('解く問題がありません');
       return;
@@ -110,79 +115,20 @@ export function createQuiz(ctx) {
     const ans = S.answers.get(qid);
     const chk = S.checks.get(qid) || null;
     const pack = S.packs.get(q.packId);
-    const topic = pack?.exam.topics?.[q.t];
     const total = S.qids.length;
-    let body;
-    if (q.k === 'w') {
-      const latin = answerKeyboard(q) === 'latin';
-      body = `
-        <label class="field written">
-          <span class="field-label">答え${latin ? '（半角）' : ''}</span>
-          <input id="written" class="input input-text" type="text" ${latin ? 'inputmode="email"' : ''} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${esc(ans ?? '')}" ${chk ? 'disabled' : ''}>
-          ${latin ? '<span class="field-hint">大文字・小文字は区別します</span>' : ''}
-        </label>`;
-    } else {
-      body = `<div class="choices${q.k === 'm' ? ' is-multi' : ''}" role="group" aria-label="選択肢">${order.map((j, p) => choiceHtml(q, j, p, ans, chk)).join('')}</div>`;
-    }
+    const body = q.k === 'w' ? writtenHtml(q, ans, !!chk) : choicesHtml(q, order, ans, !!chk);
     return `
       <div class="quiz">
         ${barHtml(`${S.idx + 1} / ${total}`)}
         <div class="quiz-meter" aria-hidden="true"><span style="width:${Math.round((S.results.size / total) * 100)}%"></span></div>
         <article class="q-card" data-qid="${esc(qid)}">
-          <div class="q-meta"><span class="tag accent">${esc(kindLabel(q))}</span>${S.kind === 'review' && S.packs.size > 1 && pack ? `<span class="tag">${esc(pack.title)}</span>` : ''}<span class="tag">${esc(q.t)}${topic ? ` ${esc(topic)}` : ''}</span></div>
-          <p class="q-text">${richText(q.q)}</p>
-          ${q.c ? `<pre class="q-code" tabindex="0" aria-label="コード"><code>${esc(q.c)}</code></pre>` : ''}
+          ${metaHtml(q, { pack, showPack: S.kind === 'review' && S.packs.size > 1 })}
+          ${stemHtml(q)}
           ${body}
         </article>
-        ${chk ? explainHtml(q, order, chk) : ''}
+        ${chk ? explainHtml(q, order, chk.answer, chk.result) : ''}
       </div>
       ${actionsHtml(q, ans, chk)}`;
-  }
-
-  function choiceHtml(q, j, p, ans, chk) {
-    const picked = Array.isArray(ans) && ans.includes(j);
-    let cls = picked ? ' is-picked' : '';
-    let mark = '';
-    if (chk) {
-      if (q.a.includes(j)) {
-        cls += ' is-right';
-        mark = picked ? '正解（選んだ）' : '正解';
-      } else if (picked) {
-        cls += ' is-wrong';
-        mark = '選んだ（誤り）';
-      }
-    }
-    return `
-      <button type="button" class="choice${cls}" data-action="pick" data-ch="${j}" aria-pressed="${picked}" ${chk ? 'aria-disabled="true"' : ''}>
-        <span class="choice-letter">${LETTERS[p]}</span>
-        <span class="choice-text">${richText(q.o[j])}</span>
-        ${mark ? `<span class="choice-mark">${mark}</span>` : ''}
-      </button>`;
-  }
-
-  function explainHtml(q, order, chk) {
-    const ok = chk.result === 'ok';
-    const none = '<span class="muted">答えなし</span>';
-    const yours = !isAnswered(q, chk.answer) ? none : q.k === 'w' ? `<code>${esc(chk.answer)}</code>` : lettersOf(chk.answer, order);
-    const correct = q.k === 'w' ? q.a.map((x) => `<code>${esc(x)}</code>`).join(' ／ ') : lettersOf(q.a, order);
-    return `
-      <section class="explain ${ok ? 'is-ok' : 'is-ng'}" aria-live="polite">
-        <p class="verdict">${icon(ok ? 'check' : 'close')}${ok ? '正解' : '不正解'}</p>
-        <dl class="answer-pair">
-          <div><dt>正解</dt><dd>${correct}</dd></div>
-          <div><dt>あなたの答え</dt><dd>${yours}</dd></div>
-        </dl>
-        ${q.e ? `<p class="explain-text">${richText(q.e)}</p>` : ''}
-        ${
-          q.w
-            ? `<h3 class="explain-head">選択肢ごとの解説</h3>
-        <ul class="per-choice">${order
-          .map((j, p) => `<li class="${q.a.includes(j) ? 'is-right' : ''}"><b class="per-letter">${LETTERS[p]}</b><span>${q.a.includes(j) ? '<span class="tag good">正解</span> ' : ''}${richText(q.w[j])}</span></li>`)
-          .join('')}</ul>`
-            : ''
-        }
-        ${q.n ? `<h3 class="explain-head">補足</h3><p class="explain-text">${richText(q.n)}</p>` : ''}
-      </section>`;
   }
 
   function actionsHtml(q, ans, chk) {

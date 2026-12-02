@@ -1,0 +1,531 @@
+// 模試の画面：本番形式で解く（制限時間・問題の行き来・見直しの印・途中保存）→ 採点の結果（得点・合格の目安・分野別・解説）。
+// 入口は begin（模試を始める／続きから）と showResult（保存した回の結果を見る）。
+// 採点のときに attempts（mode 'mock'）・srs・runs をまとめて保存する。計算は js/mock.js を呼ぶだけ
+
+import {
+  addTime,
+  answeredCount,
+  clockText,
+  fitProgress,
+  loadAllProgress,
+  LOW_SEC,
+  mockRecords,
+  mockSets,
+  newProgress,
+  progressKey,
+  rebuildGrade,
+  remainingSec,
+  saveProgress,
+} from './mock.js';
+import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
+import { dateTimeText, esc, num, pct } from './format.js';
+import { icon } from './icons.js';
+import { closeAllDialogs, closeSheet, confirmDialog, openSheet, sheetHead, toast } from './ui.js';
+import { choicesHtml, explainHtml, metaHtml, reviewChoicesHtml, stemHtml, writtenHtml } from './q-view.js';
+
+const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
+/** 途中保存を書く間隔（秒）。答え・印・移動のたびにも書く */
+const SAVE_EVERY_SEC = 5;
+
+export function createMockExam(ctx) {
+  /**
+   * 解いている間：{ mode: 'exam', pack, byQid, p（途中保存）, segAt（時間を数え始めた時刻。止まっていれば null）, finishing }
+   * 結果：{ mode: 'result', pack, byQid, run, grade, fresh（いま採点したか）, filter }
+   */
+  let S = null;
+  let timer = 0;
+  let sinceSave = 0;
+
+  // =====================================================================
+  // 入口
+  // =====================================================================
+
+  async function load(packId) {
+    const [pack, questions] = await Promise.all([ctx.db.get('packs', packId), ctx.db.getAllByIndex('questions', 'packId', packId)]);
+    return { pack, questions, byQid: new Map(questions.map((q) => [q.qid, q])) };
+  }
+
+  /**
+   * 模試を始める。途中保存があれば続きから（fresh なら途中保存を消して、最初から）
+   * @param {{ packId: string, setName: string, fresh?: boolean }} p
+   */
+  async function begin({ packId, setName, fresh = false }) {
+    const { pack, questions, byQid } = await load(packId);
+    if (!pack) return;
+    const set = mockSets({ pack, questions }).find((s) => s.name === setName);
+    if (!set) {
+      toast('このセットには問題がありません');
+      return;
+    }
+    let p = fresh ? null : loadAllProgress()[progressKey(packId, setName)] || null;
+    if (p) p = fitProgress(p, byQid);
+    if (!p) {
+      const orders = Object.fromEntries(set.qids.map((qid) => [qid, optionOrder(byQid.get(qid))]));
+      p = newProgress({ pack, setName, qids: set.qids, orders, now: Date.now() });
+    }
+    // 制限時間はパックの今の設定（パックを更新して変わったときも）
+    p = { ...p, limitSec: set.limitSec };
+    saveProgress(packId, setName, p);
+    S = { mode: 'exam', pack, byQid, p, segAt: null, finishing: false };
+    open();
+    const left = remainingSec(p);
+    if (left != null && left <= 0) await finish(true);
+    else startClock();
+  }
+
+  /** 保存した模試の回の結果を見る */
+  async function showResult(runId) {
+    const run = await ctx.db.get('runs', runId);
+    if (!run) return;
+    const [{ pack, byQid }, attempts] = await Promise.all([load(run.packId), ctx.db.getAllByIndex('attempts', 'runId', runId)]);
+    if (!pack) return;
+    S = { mode: 'result', pack, byQid, run, grade: rebuildGrade({ run, attempts, byQid, exam: pack.exam }), fresh: false, filter: 'all' };
+    open();
+  }
+
+  function open() {
+    if (history.state?.level !== 'mock') ctx.pushLevel('mock');
+    window.scrollTo({ top: 0 });
+    ctx.render();
+  }
+
+  // =====================================================================
+  // 時間（画面を開いている間だけ進む）
+  // =====================================================================
+
+  /** 数えていた分を、いまの問題と全体に足す */
+  function commit(now = Date.now()) {
+    if (!S || S.mode !== 'exam' || S.segAt == null) return;
+    S.p = addTime(S.p, now - S.segAt, now);
+    S.segAt = now;
+  }
+
+  function persist() {
+    if (S?.mode === 'exam') saveProgress(S.p.packId, S.p.setName, S.p);
+  }
+
+  function startClock() {
+    if (!S || S.mode !== 'exam' || S.finishing || document.hidden) return;
+    if (S.segAt == null) S.segAt = Date.now();
+    clearInterval(timer);
+    sinceSave = 0;
+    timer = setInterval(tick, 1000);
+  }
+
+  function stopClock() {
+    clearInterval(timer);
+    timer = 0;
+    if (!S || S.mode !== 'exam') return;
+    commit();
+    S.segAt = null;
+    persist();
+  }
+
+  function tick() {
+    if (!S || S.mode !== 'exam') {
+      clearInterval(timer);
+      return;
+    }
+    commit();
+    sinceSave += 1;
+    if (sinceSave >= SAVE_EVERY_SEC) {
+      sinceSave = 0;
+      persist();
+    }
+    paintTimer();
+    const left = remainingSec(S.p);
+    if (left != null && left <= 0 && !S.finishing) finish(true);
+  }
+
+  function timerText() {
+    const left = remainingSec(S.p);
+    return left == null ? `経過 ${clockText(S.p.usedMs / 1000)}` : clockText(Math.ceil(left));
+  }
+
+  function paintTimer() {
+    const el = document.getElementById('mock-timer');
+    if (!el) return;
+    const left = remainingSec(S.p);
+    el.textContent = timerText();
+    el.classList.toggle('is-low', left != null && left <= LOW_SEC);
+  }
+
+  /** アプリを離れたら止める・戻ったら動かす（app.js の visibilitychange・pagehide から） */
+  function onVisibility(hidden) {
+    if (!S || S.mode !== 'exam') return;
+    if (hidden) stopClock();
+    else startClock();
+  }
+
+  // =====================================================================
+  // 画面
+  // =====================================================================
+
+  const current = () => {
+    const qid = S.p.qids[S.p.idx];
+    return { qid, q: S.byQid.get(qid) };
+  };
+
+  function render(view) {
+    view.innerHTML = S.mode === 'exam' ? examHtml() : resultHtml();
+  }
+
+  function barHtml(title, right = '') {
+    return `
+      <header class="quiz-bar">
+        <button type="button" class="icon-btn" data-action="mock-exit" aria-label="${S.mode === 'exam' ? '中断する' : '閉じる'}">${icon('close')}</button>
+        <div class="quiz-title"><span class="quiz-label">${esc(title)}</span><span class="quiz-mode">${esc(S.pack.title)}・模試</span></div>
+        ${right}
+      </header>`;
+  }
+
+  function examHtml() {
+    const { qid, q } = current();
+    const p = S.p;
+    const ans = p.answers[qid];
+    const total = p.qids.length;
+    const answered = answeredCount(p, S.byQid);
+    const flagged = p.flags.includes(qid);
+    const left = remainingSec(p);
+    const order = p.orders[qid] || (p.orders[qid] = optionOrder(q));
+    const last = p.idx === total - 1;
+    return `
+      <div class="quiz mock-exam">
+        ${barHtml(p.setName, `<span id="mock-timer" class="mock-timer${left != null && left <= LOW_SEC ? ' is-low' : ''}" role="timer" aria-label="${left == null ? '経過時間' : '残り時間'}">${timerText()}</span>`)}
+        <div class="quiz-meter" aria-hidden="true"><span style="width:${Math.round((answered / total) * 100)}%"></span></div>
+        <article class="q-card" data-qid="${esc(qid)}">
+          <div class="mock-qhead">
+            <p class="mock-qno"><b>Q${p.idx + 1}</b><span>／${total}</span></p>
+            <button type="button" class="btn btn-sm flag-btn" data-action="mock-flag" aria-pressed="${flagged}">${icon('flag')}見直し</button>
+          </div>
+          ${metaHtml(q, { pack: S.pack })}
+          ${stemHtml(q)}
+          ${q.k === 'w' ? writtenHtml(q, ans) : choicesHtml(q, order, ans, false)}
+        </article>
+        <button type="button" class="btn btn-block mock-list-btn" data-action="mock-palette">${icon('grid')}問題一覧<small>回答済み ${num(answered)}／${num(total)}・見直し ${num(p.flags.length)}</small></button>
+      </div>
+      <div class="quiz-actions">
+        <button type="button" class="btn btn-side" data-action="mock-prev" ${p.idx === 0 ? 'aria-disabled="true"' : ''}>${icon('chevron-left')}前へ</button>
+        ${
+          last
+            ? `<button type="button" class="btn btn-primary" data-action="mock-finish">${icon('check')}採点する</button>`
+            : `<button type="button" class="btn btn-primary" data-action="mock-next">次へ${icon('chevron-right')}</button>`
+        }
+      </div>`;
+  }
+
+  function paletteHtml() {
+    const p = S.p;
+    const total = p.qids.length;
+    const answered = answeredCount(p, S.byQid);
+    const cells = p.qids
+      .map((qid, i) => {
+        const done = isAnswered(S.byQid.get(qid), p.answers[qid]);
+        const f = p.flags.includes(qid);
+        const cls = `${done ? ' is-done' : ''}${f ? ' is-flag' : ''}${i === p.idx ? ' is-current' : ''}`;
+        const label = `問題${i + 1}${done ? '（回答済み）' : '（未回答）'}${f ? '・見直し' : ''}`;
+        return `<button type="button" class="pal-cell${cls}" data-action="mock-go" data-i="${i}" aria-label="${label}" ${i === p.idx ? 'aria-current="true"' : ''}>${i + 1}</button>`;
+      })
+      .join('');
+    return `
+      ${sheetHead('問題一覧')}
+      <p class="pal-count"><span>回答済み <b>${num(answered)}</b>／${num(total)}</span><span>未回答 <b>${num(total - answered)}</b></span><span>見直し <b>${num(p.flags.length)}</b></span></p>
+      <div class="pal-grid">${cells}</div>
+      <p class="hint">塗りつぶし＝回答済み、右上の点＝見直しの印。番号を押すと、その問題へ移ります。</p>
+      <button type="button" class="btn btn-primary btn-block mt-12" data-action="mock-finish">${icon('check')}採点する</button>`;
+  }
+
+  function resultHtml() {
+    const { run, grade: g } = S;
+    const filters = [
+      ['all', 'すべて', g.items.length],
+      ['ng', '不正解', g.items.filter((x) => x.result === 'ng').length],
+      ['flag', '見直し', g.items.filter((x) => x.flagged).length],
+    ];
+    const shown = g.items.filter((x) => S.filter === 'all' || (S.filter === 'ng' ? x.result === 'ng' : x.flagged));
+    const wrong = g.items.filter((x) => x.result === 'ng').length;
+    const passPct = g.pass != null ? Math.round(g.pass * 100) : null;
+    const time = run.limitSec ? `使った時間 ${clockText(run.usedSec)}／${clockText(run.limitSec)}` : `使った時間 ${clockText(run.usedSec)}`;
+    return `
+      <div class="quiz mock-result">
+        ${barHtml(`${run.setName}の結果`)}
+        <div class="quiz-meter" aria-hidden="true"><span style="width:100%"></span></div>
+        <section class="card result-card">
+          <p class="result-score"><b>${num(g.score)}</b><span>／${num(g.total)}問</span></p>
+          <p class="mock-ratio">正答率 <b>${pct(g.score, g.total)}</b></p>
+          ${
+            g.pass != null
+              ? `<p class="mock-verdict ${g.passed ? 'is-pass' : 'is-fail'}">${icon(g.passed ? 'check' : 'alert')}${
+                  g.passed ? `合格の目安（${passPct}%＝${num(g.need)}問）に届いています` : `合格の目安（${passPct}%＝${num(g.need)}問）まで、あと${num(g.short)}問`
+                }</p>
+          <div class="mock-bar" role="img" aria-label="正答率 ${pct(g.score, g.total)}、合格の目安 ${passPct}%"><span style="width:${(g.ratio * 100).toFixed(1)}%"></span><i style="left:${passPct}%"></i></div>
+          <p class="hint">縦の線＝合格の目安 ${passPct}%${S.pack.exam.passNote ? `（${esc(S.pack.exam.passNote)}）` : ''}</p>`
+              : '<p class="hint">このパックには合格の目安がありません。</p>'
+          }
+          <p class="card-sub mock-time">${time}${run.timeUp ? '（時間切れで自動採点）' : ''}・${esc(dateTimeText(run.endedAt))}</p>
+        </section>
+        <h2 class="section-title">分野別の正答率</h2>
+        <div class="card area-list">${g.areas
+          .map((a) => {
+            const r = a.total ? a.correct / a.total : 0;
+            const low = g.pass != null && r < g.pass;
+            return `<div class="area-row${low ? ' is-low' : ''}"><span class="area-name">${esc(a.name)}</span><span class="area-val">${num(a.correct)}／${num(a.total)}<small>${pct(a.correct, a.total)}</small></span><span class="area-track" aria-hidden="true"><span style="width:${(r * 100).toFixed(1)}%"></span></span></div>`;
+          })
+          .join('')}</div>
+        ${g.pass != null ? `<p class="hint">赤い帯は、正答率が合格の目安（${passPct}%）より低い分野です。</p>` : ''}
+        ${
+          S.fresh
+            ? `<p class="hint">結果を保存しました。間違えた問題・答えなかった問題は、明日の「今日の復習」に出ます。正解でも「見直し」の印をつけた問題は「あやふや」として扱い、早めに出します。</p>`
+            : ''
+        }
+        <h2 class="section-title">正解と解説</h2>
+        <div class="segmented seg-3" role="group" aria-label="表示する問題">${filters
+          .map(([k, name, n]) => `<button type="button" data-action="mock-filter" data-v="${k}" aria-pressed="${S.filter === k}">${name}<small>${num(n)}問</small></button>`)
+          .join('')}</div>
+        <div class="rv-list">${shown.length ? shown.map(reviewItemHtml).join('') : '<p class="hint">当てはまる問題はありません。</p>'}</div>
+      </div>
+      <div class="quiz-actions">
+        <button type="button" class="btn btn-side" data-action="mock-exit">戻る</button>
+        ${wrong ? `<button type="button" class="btn btn-primary" data-action="mock-retry-wrong">${icon('retry')}間違えた${num(wrong)}問を練習で</button>` : ''}
+      </div>`;
+  }
+
+  function reviewItemHtml(it) {
+    const q = S.byQid.get(it.qid);
+    const ok = it.result === 'ok';
+    const plain = String(q.q).replace(/\*\*|`/g, '');
+    const order = q.k === 'w' ? [] : q.o.map((_, i) => i); // 解説の記号は元の並び
+    return `
+      <details class="rv-item ${ok ? 'is-ok' : 'is-ng'}" data-qid="${esc(it.qid)}">
+        <summary>
+          <span class="result-mark">${icon(ok ? 'check' : 'close')}<span>${ok ? '正解' : it.answered ? '不正解' : '未回答'}</span></span>
+          <span class="rv-sum"><span class="rv-head"><b>Q${it.no}</b>${it.flagged ? '<span class="tag flag-tag">見直し</span>' : ''}</span><span class="result-q">${esc(plain)}</span></span>
+        </summary>
+        <div class="rv-body">
+          ${metaHtml(q, { pack: S.pack })}
+          ${stemHtml(q)}
+          ${q.k === 'w' ? '' : reviewChoicesHtml(q, order, it.answer)}
+          ${explainHtml(q, order, it.answer, it.result)}
+        </div>
+      </details>`;
+  }
+
+  // =====================================================================
+  // 操作
+  // =====================================================================
+
+  async function onAction(btn) {
+    if (!S) return;
+    const a = btn.dataset.action;
+    if (a === 'close-sheet') {
+      closeSheet();
+      return;
+    }
+    if (a === 'mock-exit') {
+      exit();
+      return;
+    }
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    if (S.mode === 'result') {
+      if (a === 'mock-filter') {
+        S.filter = btn.dataset.v;
+        ctx.render();
+      } else if (a === 'mock-retry-wrong') retryWrong();
+      return;
+    }
+    if (S.finishing) return;
+    switch (a) {
+      case 'pick':
+        pick(Number(btn.dataset.ch));
+        break;
+      case 'mock-flag':
+        toggleFlag();
+        break;
+      case 'mock-prev':
+        go(S.p.idx - 1);
+        break;
+      case 'mock-next':
+        go(S.p.idx + 1);
+        break;
+      case 'mock-palette':
+        openSheet(paletteHtml());
+        break;
+      case 'mock-go':
+        closeSheet();
+        go(Number(btn.dataset.i));
+        break;
+      case 'mock-finish':
+        await askFinish();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function pick(j) {
+    const { qid, q } = current();
+    if (q.k === 'w' || !(j >= 0 && j < q.o.length)) return;
+    const next = toggleChoice(q, S.p.answers[qid], j);
+    const answers = { ...S.p.answers };
+    if (next.length) answers[qid] = next;
+    else delete answers[qid];
+    S.p = { ...S.p, answers };
+    persist();
+    ctx.render();
+  }
+
+  function toggleFlag() {
+    const { qid } = current();
+    const flags = S.p.flags.includes(qid) ? S.p.flags.filter((x) => x !== qid) : [...S.p.flags, qid];
+    S.p = { ...S.p, flags };
+    persist();
+    ctx.render();
+  }
+
+  /** 問題を移る（いまの問題にかかった時間を先に足す） */
+  function go(i) {
+    if (!(i >= 0 && i < S.p.qids.length) || i === S.p.idx) return;
+    document.activeElement?.blur?.();
+    commit();
+    S.p = { ...S.p, idx: i };
+    persist();
+    window.scrollTo({ top: 0 });
+    ctx.render();
+  }
+
+  async function askFinish() {
+    const p = S.p;
+    const total = p.qids.length;
+    const blank = total - answeredCount(p, S.byQid);
+    const notes = [blank ? `未回答 ${blank}問` : '', p.flags.length ? `見直しの印 ${p.flags.length}問` : ''].filter(Boolean);
+    const yes = await confirmDialog({
+      title: '採点しますか？',
+      message: `${notes.length ? `${notes.join('、')}があります。` : 'すべて答えました。'}採点すると、この回は終わります。${blank ? '未回答の問題は不正解になります。' : ''}`,
+      okLabel: '採点する',
+      cancelLabel: '解き続ける',
+    });
+    closeSheet();
+    if (yes && S?.mode === 'exam') await finish(false);
+  }
+
+  /** 採点して保存する（timeUp＝時間切れ） */
+  async function finish(timeUp) {
+    if (!S || S.mode !== 'exam' || S.finishing) return;
+    S.finishing = true;
+    clearInterval(timer);
+    timer = 0;
+    commit();
+    S.segAt = null;
+    persist();
+    if (timeUp) {
+      closeAllDialogs();
+      document.activeElement?.blur?.();
+    }
+    const { p, pack, byQid } = S;
+    try {
+      const prev = await Promise.all(p.qids.map((qid) => ctx.db.get('srs', qid)));
+      const srs = new Map(prev.filter(Boolean).map((s) => [s.qid, s]));
+      const now = Date.now();
+      const rec = mockRecords({ progress: p, pack, byQid, srs, now, timeUp, dayStartHour: ctx.settings.dayStartHour });
+      await ctx.db.write(['attempts', 'srs', 'runs'], (tx) => {
+        for (const x of rec.attempts) tx.put('attempts', x);
+        for (const x of rec.states) tx.put('srs', x);
+        tx.put('runs', rec.run);
+      });
+      saveProgress(p.packId, p.setName, null);
+      ctx.requestPersist?.();
+      S = { mode: 'result', pack, byQid, run: rec.run, grade: rec.grade, fresh: true, filter: 'all' };
+      if (timeUp) toast('時間になりました。採点しました');
+    } catch (e) {
+      console.error(e);
+      toast('保存できませんでした。端末の空き容量を確認して、もう一度「採点する」を押してください');
+      if (S?.mode === 'exam') S.finishing = false; // 途中保存は残っている。時間は止めたまま
+    }
+    window.scrollTo({ top: 0 });
+    ctx.render();
+  }
+
+  /** 結果から：間違えた問題を練習モードで解き直す（模試の画面は閉じて、同じ履歴の段を練習に使う） */
+  function retryWrong() {
+    const qids = S.grade.items.filter((x) => x.result === 'ng').map((x) => x.qid);
+    const { pack, run } = S;
+    S = null;
+    history.replaceState({ level: 'quiz' }, '');
+    ctx.startQuiz({ packId: pack.id, scope: { kind: 'set', name: run.setName }, onlyWrong: true, qids });
+  }
+
+  /** 中断（途中まで保存）／結果を閉じる */
+  function exit() {
+    if (S.mode === 'exam') {
+      stopClock();
+      toast('途中まで保存しました。模試タブの「続きから」で再開できます');
+    }
+    ctx.popLevel('mock', close);
+  }
+
+  function close() {
+    if (S?.mode === 'exam') stopClock();
+    clearInterval(timer);
+    timer = 0;
+    closeSheet();
+    S = null;
+  }
+
+  // ---- 記述の入力欄・キーボード ----
+
+  function onInput(e) {
+    if (!S || S.mode !== 'exam' || e.target.id !== 'written') return;
+    const { qid } = current();
+    const answers = { ...S.p.answers };
+    if (e.target.value.trim()) answers[qid] = e.target.value;
+    else delete answers[qid];
+    S.p = { ...S.p, answers };
+    persist();
+  }
+
+  function onKeydown(e) {
+    if (!S || S.mode !== 'exam' || S.finishing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+    if (e.target.tagName === 'INPUT') {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.target.blur();
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      go(S.p.idx + (e.key === 'ArrowLeft' ? -1 : 1));
+      return;
+    }
+    const k = e.key.length === 1 ? e.key.toUpperCase() : '';
+    const pos = k ? LETTERS.indexOf(k) : -1;
+    if (pos < 0) return;
+    const { qid, q } = current();
+    if (q.k === 'w') return;
+    const order = S.p.orders[qid] || [];
+    if (pos < order.length) {
+      e.preventDefault();
+      pick(order[pos]);
+    }
+  }
+
+  function onFocusIn(e) {
+    if (!S || e.target.id !== 'written' || !coarse()) return;
+    const target = Math.round(window.innerHeight * 0.25);
+    const d = e.target.getBoundingClientRect().top - target;
+    if (d > 8) window.scrollBy(0, d);
+  }
+
+  return {
+    isActive: () => !!S,
+    begin,
+    showResult,
+    render,
+    onAction,
+    onInput,
+    onKeydown,
+    onFocusIn,
+    onVisibility,
+    close,
+  };
+}
