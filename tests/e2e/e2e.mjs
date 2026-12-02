@@ -168,6 +168,9 @@ step('はじめて開く：今日タブ（準備中）。タブは5つ');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden]) .view .empty');
 ok((await page.title()) === '復習ナビ', 'タイトルは「復習ナビ」');
+ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', '初めて開くとダーク（端末がライトでも）');
+ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークの背景');
+ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#0d0d0d'), 'アドレスバーの色もダーク');
 ok((await page.locator('.tabbar [data-tab]').allInnerTexts()).map((s) => s.trim()).join('/') === '今日/問題/模試/分析/設定', 'タブは 今日・問題・模試・分析・設定');
 ok((await text('.empty h2')) === '準備中', '今日タブは「準備中」');
 await shot('today-placeholder');
@@ -426,19 +429,29 @@ await page.waitForSelector('.pack-card');
 ok((await text('#page-title')) === '問題', '開き直すと、最後に開いていた「問題」タブ');
 ok((await text('.pack-card[data-id="sample"] .pack-sub')).includes('解いた 10問'), 'サンプル：解いた 10問');
 
-step('テーマ：ダークを選ぶと、開き直してもダーク');
+step('テーマ：初期値はダーク。ライトを選ぶと、開き直してもライト。「端末に合わせる」も選べる');
 await page.click('[data-tab="settings"]');
-await page.click('[data-action="theme"][data-v="dark"]');
-await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
-ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークの背景');
+await page.waitForSelector('[data-action="theme"]');
+ok((await page.getAttribute('[data-action="theme"][data-v="dark"]', 'aria-pressed')) === 'true', '設定の「ダーク」が選ばれている');
+await shot('settings-dark');
+await page.click('[data-action="theme"][data-v="light"]');
+await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(249, 249, 247)', 'ライトの背景');
 await page.reload();
 await page.waitForSelector('[data-action="theme"]');
-ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', '開き直してもダーク');
-ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#0d0d0d'), 'アドレスバーの色もダーク');
-await shot('settings-dark');
+ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', '開き直してもライト');
+ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#f9f9f7'), 'アドレスバーの色もライト');
+await shot('settings-light');
+await page.click('[data-tab="questions"]');
+await page.waitForSelector('.pack-card');
+await shot('light-pack-list');
+await page.click('[data-tab="settings"]');
 await page.click('[data-action="theme"][data-v="system"]');
 await page.waitForFunction(() => !document.documentElement.dataset.theme);
-ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(249, 249, 247)', '「端末に合わせる」に戻すとライト（端末がライト）');
+ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(249, 249, 247)', '「端末に合わせる」：端末がライトならライト');
+await page.reload();
+await page.waitForSelector('[data-action="theme"]');
+ok((await page.evaluate(() => document.documentElement.dataset.theme)) === undefined, '開き直しても「端末に合わせる」のまま（ダークに戻らない）');
 
 step('パックの削除（確認つき）');
 await page.click('[data-action="delete-pack"][data-id="sample"]');
@@ -492,7 +505,7 @@ step('インストールできるか（通常モードのChromeで判定）');
   await pc.close();
 }
 
-step('ダーク表示（端末がダーク）・幅360：サンプルを「問題」タブから取り込んで解く');
+step('端末がダーク・幅360：サンプルを「問題」タブから取り込んで解く');
 {
   const dark = await browser.newContext({ ...DEVICE, viewport: { width: 360, height: 780 }, colorScheme: 'dark' });
   const dp = await dark.newPage();
@@ -500,7 +513,7 @@ step('ダーク表示（端末がダーク）・幅360：サンプルを「問�
   watch(dp, '(dark)');
   await dp.goto(BASE);
   await dp.waitForSelector('#app:not([hidden]) .view .empty');
-  ok((await dp.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', '端末がダークなら、ダーク');
+  ok((await dp.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークで開く');
   await dp.click('[data-tab="questions"]');
   await dp.click('[data-action="import-sample"]');
   await answer(true, dp);

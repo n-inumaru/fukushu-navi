@@ -5,7 +5,8 @@ import { normalizeDayStartHour, DEFAULT_DAY_START_HOUR } from './dates.js';
 export const APP_NAME = '復習ナビ';
 export const SETTINGS_KEY = 'study-navi:settings'; // js/theme-boot.js も同じキーを読む
 export const THEMES = ['system', 'light', 'dark'];
-export const DEFAULT_SETTINGS = Object.freeze({ dailyGoal: 20, theme: 'system', dayStartHour: DEFAULT_DAY_START_HOUR, appName: APP_NAME });
+// テーマの初期値はダーク（夜に使うことが多いため。2026-12-03 ユーザーが決定）。js/theme-boot.js の初期値も合わせる
+export const DEFAULT_SETTINGS = Object.freeze({ dailyGoal: 20, theme: 'dark', dayStartHour: DEFAULT_DAY_START_HOUR, appName: APP_NAME });
 export const MAX_DAILY_GOAL = 500;
 
 /** 保存してある設定を、正しい形にそろえる（おかしな値は初期値にする） */

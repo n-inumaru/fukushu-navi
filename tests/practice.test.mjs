@@ -170,10 +170,11 @@ test('設定：おかしな値は初期値。変える項目だけ保存でき�
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
   assert.deepEqual(loadSettings(storage), DEFAULT_SETTINGS);
   assert.deepEqual(sanitizeSettings({ dailyGoal: 0, theme: 'blue', dayStartHour: 13, appName: ' ' }), DEFAULT_SETTINGS);
-  const s = saveSettings({ theme: 'dark' }, storage);
-  assert.equal(s.theme, 'dark');
-  assert.equal(JSON.parse(mem.get(SETTINGS_KEY)).theme, 'dark');
-  assert.equal(saveSettings({ dailyGoal: 30 }, storage).theme, 'dark', 'ほかの項目は残る');
+  assert.equal(DEFAULT_SETTINGS.theme, 'dark', 'テーマの初期値はダーク');
+  const s = saveSettings({ theme: 'light' }, storage);
+  assert.equal(s.theme, 'light');
+  assert.equal(JSON.parse(mem.get(SETTINGS_KEY)).theme, 'light');
+  assert.equal(saveSettings({ dailyGoal: 30 }, storage).theme, 'light', 'ほかの項目は残る');
   mem.set(SETTINGS_KEY, '{壊れた');
   assert.deepEqual(loadSettings(storage), DEFAULT_SETTINGS);
 });
