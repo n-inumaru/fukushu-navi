@@ -69,8 +69,25 @@ export function review(state, { result, conf = null, day }) {
 export const isDue = (state, today) => !!state && state.due <= today;
 
 /**
+ * 1回解いた結果を、間隔反復の状態に反映する（練習・模試・今日の復習のどれで解いても、これを通す。フェーズ2で決めた）。
+ * - 初めて解いた／期限が来ている → review で進める
+ * - 期限前の正解 → 変えない（先取りで解いても、間隔は伸ばさない。同じ日に何度解いても、間隔が伸びすぎないように）
+ * - 期限前の不正解 → review（忘れていたので、やり直し）。ただし、今日すでに間違えた問題をもう一度間違えても、二重には数えない
+ * @returns {object} 次の状態。変えないときは、渡した state をそのまま返す
+ */
+export function answer(state, { result, conf = null, day }) {
+  if (!state || isDue(state, day)) return review(state, { result, conf, day });
+  if (result !== 'ok' && result !== 'ng') throw new RangeError(`result は ok か ng: ${result}`);
+  if (!isValidISO(day)) throw new RangeError(`日付が正しくありません: ${day}`);
+  if (result === 'ok') return state;
+  if (state.reps === 0 && state.last === day) return state;
+  return review(state, { result, conf, day });
+}
+
+/**
  * 履歴（attempts）を古い順にたどって、状態を作り直す（CSV の取り込み・バックアップの復元用）。
  * 1つの問題の履歴だけを渡す。自信の記録がない正解は「あやふや」として扱う。
+ * 画面で解いたときと同じ answer の決まりでたどる（期限前の正解は数えない）。
  * @returns {object|null} 履歴がなければ null
  */
 export function replay(attempts, dayStartHour = DEFAULT_DAY_START_HOUR) {
@@ -80,7 +97,7 @@ export function replay(attempts, dayStartHour = DEFAULT_DAY_START_HOUR) {
     .map((x) => x.a);
   let state = null;
   for (const a of sorted) {
-    state = review(state, { result: a.result, conf: a.conf ?? null, day: studyDay(a.ts, dayStartHour) });
+    state = answer(state, { result: a.result, conf: a.conf ?? null, day: studyDay(a.ts, dayStartHour) });
   }
   return state;
 }

@@ -1,0 +1,77 @@
+// サービスワーカー：アプリのファイルを端末に保存して、電波がなくても開けるようにする（完済ナビ App\sw.js と同じ作り）。
+// ファイルを変えたら VERSION を上げること（上げないと、スマホに古いファイルが残る）。js/app.js の APP_VERSION も一緒に上げる。
+// 問題パック・解いた記録は IndexedDB にあるので、ここ（キャッシュ）とは関係ない。
+
+const VERSION = '0.2.0';
+const CACHE = `study-navi-${VERSION}`;
+const ASSETS = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './css/style.css',
+  './js/app.js',
+  './js/csv-import.js',
+  './js/dates.js',
+  './js/db.js',
+  './js/format.js',
+  './js/grade.js',
+  './js/icons.js',
+  './js/packs.js',
+  './js/practice.js',
+  './js/queue.js',
+  './js/quiz.js',
+  './js/settings.js',
+  './js/srs.js',
+  './js/stats.js',
+  './js/theme-boot.js',
+  './js/ui.js',
+  './js/views/questions.js',
+  './js/views/settings.js',
+  './samples/sample-pack.json',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('study-navi-') && k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    (async () => {
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      try {
+        return await fetch(req);
+      } catch (err) {
+        if (req.mode === 'navigate') {
+          const index = await cache.match('./index.html');
+          if (index) return index;
+        }
+        throw err;
+      }
+    })(),
+  );
+});

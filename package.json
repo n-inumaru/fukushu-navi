@@ -6,9 +6,13 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "convert-mock": "node tools/convert-mock.mjs"
+    "e2e": "node tests/e2e/e2e.mjs",
+    "serve": "node tests/e2e/serve.mjs",
+    "convert-mock": "node tools/convert-mock.mjs",
+    "icons": "node tools/make-icons.mjs"
   },
   "devDependencies": {
-    "fake-indexeddb": "^6.2.8"
+    "fake-indexeddb": "^6.2.8",
+    "playwright-core": "^1.65.1"
   }
 }

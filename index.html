@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f9f9f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <!-- 外部への通信をすべて禁止する（データが端末の外に出ないことを、ブラウザに守らせる） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <!-- アプリの名前（仮称）：js/settings.js の APP_NAME と manifest.webmanifest も合わせる -->
+  <title>復習ナビ</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/theme-boot.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="app" hidden>
+    <header class="topbar">
+      <button type="button" class="icon-btn topbar-back" data-action="back" aria-label="戻る" hidden><span data-icon="chevron-left"></span></button>
+      <h1 id="page-title" class="topbar-title">復習ナビ</h1>
+    </header>
+
+    <main id="view" class="view"></main>
+
+    <nav class="tabbar" aria-label="画面の切り替え">
+      <button type="button" data-tab="today"><span data-icon="sun"></span><span>今日</span></button>
+      <button type="button" data-tab="questions"><span data-icon="book"></span><span>問題</span></button>
+      <button type="button" data-tab="mock"><span data-icon="timer"></span><span>模試</span></button>
+      <button type="button" data-tab="stats"><span data-icon="chart"></span><span>分析</span></button>
+      <button type="button" data-tab="settings"><span data-icon="settings"></span><span>設定</span></button>
+    </nav>
+  </div>
+
+  <dialog id="sheet" class="sheet"></dialog>
+  <dialog id="modal" class="modal"></dialog>
+  <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>
+  <input type="file" id="pack-file" accept=".json,application/json" hidden>
+
+  <noscript><p class="noscript">このアプリを使うには、JavaScript を有効にしてください。</p></noscript>
+</body>
+</html>

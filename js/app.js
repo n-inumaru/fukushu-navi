@@ -1,0 +1,282 @@
+// 復習ナビ：画面の組み立てと操作（タブの切り替え・戻る・テーマ）。
+// 計算は js/ の関数（grade・practice・srs・stats・packs）を呼ぶだけにして、ここには書かない
+
+import { openDb } from './db.js';
+import { importPack } from './packs.js';
+import { loadSettings, saveSettings, APP_NAME } from './settings.js';
+import { esc } from './format.js';
+import { icon } from './icons.js';
+import { setupDialogs, closeSheet, alertDialog, toast } from './ui.js';
+import { createQuestionsView } from './views/questions.js';
+import { createSettingsView } from './views/settings.js';
+import { createQuiz } from './quiz.js';
+
+export const APP_VERSION = '0.2.0'; // sw.js の VERSION と一緒に上げる
+const TAB_KEY = 'study-navi:tab';
+const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
+const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const state = {
+  db: null,
+  settings: loadSettings(),
+  tab: TABS[readTab()] ? readTab() : 'today', // 最後に開いていたタブから始める
+};
+
+function readTab() {
+  try {
+    return localStorage.getItem(TAB_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** 画面の部品に渡す道具 */
+const ctx = {
+  get db() {
+    return state.db;
+  },
+  get settings() {
+    return state.settings;
+  },
+  setSettings(patch) {
+    state.settings = saveSettings(patch);
+    applyTheme(state.settings.theme);
+    return state.settings;
+  },
+  render: () => render(),
+  /** 戻るボタン（スマホの「戻る」も）で1つ前の画面に戻れるように、履歴を1段積む */
+  pushLevel(level) {
+    history.pushState({ level }, '');
+  },
+  /** 積んだ段から戻る（積んでいなければ、すぐ閉じる） */
+  popLevel(level, close) {
+    if (history.state?.level === level) history.back();
+    else {
+      close();
+      render();
+    }
+  },
+  startQuiz: (opts) => quiz.start(opts),
+  importPackText,
+  requestPersist,
+  appVersion: APP_VERSION,
+};
+
+const questionsView = createQuestionsView(ctx);
+const settingsView = createSettingsView(ctx);
+const quiz = createQuiz(ctx);
+
+// =====================================================================
+// 画面の描き分け
+// =====================================================================
+
+let renderSeq = 0;
+
+async function render() {
+  const seq = ++renderSeq;
+  const inQuiz = quiz.isActive();
+  document.body.classList.toggle('in-quiz', inQuiz);
+  if (inQuiz) {
+    quiz.render($('#view'));
+    return;
+  }
+  for (const b of $$('.tabbar [data-tab]')) {
+    if (b.dataset.tab === state.tab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+  let screen;
+  try {
+    if (state.tab === 'questions') screen = await questionsView.screen();
+    else if (state.tab === 'settings') screen = await settingsView.screen();
+    else screen = placeholder(state.tab);
+  } catch (e) {
+    console.error(e);
+    screen = { title: TABS[state.tab], html: `<div class="warn">${icon('alert')}<span>読み込めませんでした。アプリを開き直してください。</span></div>` };
+  }
+  if (seq !== renderSeq) return; // 読み込みの間に、別の画面に切り替わった
+  $('#page-title').textContent = screen.title || state.settings.appName;
+  $('.topbar-back').hidden = !screen.back;
+  $('#view').innerHTML = screen.html;
+}
+
+/** まだ作っていないタブ（今日・模試・分析） */
+function placeholder(tab) {
+  const info = {
+    today: ['sun', '今日の復習（期限が来た問題）と、新しい問題がここに出ます。'],
+    mock: ['timer', '本番形式の模試（制限時間・採点・見直し）がここでできるようになります。'],
+    stats: ['chart', '分野ごとの正答率・弱点・この1か月の推移がここに出ます。'],
+  }[tab];
+  return {
+    title: tab === 'today' ? state.settings.appName : TABS[tab],
+    html: `
+      <div class="empty">
+        <div class="empty-icon">${icon(info[0])}</div>
+        <h2>準備中</h2>
+        <p>${esc(info[1])}それまでは「問題」タブで練習できます。</p>
+        <button type="button" class="btn btn-primary" data-goto="questions">${icon('book')}問題を解く</button>
+      </div>`,
+  };
+}
+
+function switchTab(tab) {
+  if (!TABS[tab]) return;
+  state.tab = tab;
+  try {
+    localStorage.setItem(TAB_KEY, tab);
+  } catch {
+    /* 覚えられなくても動く */
+  }
+  window.scrollTo({ top: 0 });
+  render();
+}
+
+// =====================================================================
+// テーマ（設定の theme：system ＝端末に合わせる／light／dark）
+// =====================================================================
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  // アドレスバー・タスク切り替えの色
+  for (const m of $$('meta[name="theme-color"]')) {
+    const own = m.media.includes('dark') ? 'dark' : 'light';
+    m.content = THEME_COLORS[theme === 'light' || theme === 'dark' ? theme : own];
+  }
+}
+
+// =====================================================================
+// 問題パックの取り込み（設定のファイル・問題タブのサンプル）
+// =====================================================================
+
+/**
+ * パックの JSON を取り込んで、結果をダイアログで知らせる
+ * @returns {Promise<boolean>} 取り込めたか
+ */
+async function importPackText(text) {
+  let r;
+  try {
+    r = await importPack(state.db, text);
+  } catch (e) {
+    console.error(e);
+    await alertDialog({ title: '取り込めませんでした', message: '保存できませんでした。端末の空き容量を確認してください。' });
+    return false;
+  }
+  if (!r.ok) {
+    const shown = r.errors.slice(0, 8);
+    const more = r.errors.length - shown.length;
+    await alertDialog({
+      title: '取り込めませんでした',
+      html: `<p class="modal-text">問題パックの中身に、次のまちがいがあります。</p>
+        <ul class="modal-errors">${shown.map((m) => `<li>${esc(m)}</li>`).join('')}${more > 0 ? `<li>ほか ${more}件</li>` : ''}</ul>`,
+    });
+    return false;
+  }
+  requestPersist();
+  const lines = r.isUpdate
+    ? [
+        ['新しい問題', r.added],
+        ['中身が変わった問題', r.updated],
+        ['変わらない問題', r.unchanged],
+        ['パックから消えた問題', r.removed],
+      ]
+    : [['問題', r.total]];
+  await alertDialog({
+    title: r.isUpdate ? 'パックを更新しました' : 'パックを取り込みました',
+    html: `<p class="modal-text">「${esc(r.title)}」</p>
+      <ul class="modal-list">${lines.map(([k, v]) => `<li><span>${esc(k)}</span><b>${v}問</b></li>`).join('')}</ul>
+      ${r.isUpdate ? '<p class="hint">解いた記録は、そのまま引き継ぎます。パックから消えた問題も、記録は残します。</p>' : ''}
+      ${r.warnings.length ? `<p class="hint">${r.warnings.map(esc).join('<br>')}</p>` : ''}`,
+  });
+  return true;
+}
+
+/** 保存したデータを、ブラウザが勝手に消さないように頼む（容量が足りないときに消される対象から外す） */
+function requestPersist() {
+  navigator.storage?.persist?.().catch(() => {});
+}
+
+// =====================================================================
+// 操作
+// =====================================================================
+
+async function onClick(e) {
+  const t = e.target;
+  if (!state.db) return;
+  if (quiz.isActive()) {
+    const b = t.closest('[data-action]');
+    if (b) quiz.onAction(b);
+    return;
+  }
+  const tab = t.closest('.tabbar [data-tab]');
+  if (tab) {
+    switchTab(tab.dataset.tab);
+    return;
+  }
+  const go = t.closest('[data-goto]');
+  if (go) {
+    closeSheet();
+    switchTab(go.dataset.goto);
+    return;
+  }
+  const btn = t.closest('[data-action]');
+  if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
+  if (btn.dataset.action === 'close-sheet') closeSheet();
+  else if (btn.dataset.action === 'back') questionsView.back();
+  else if (state.tab === 'questions') questionsView.onAction(btn);
+  else if (state.tab === 'settings') settingsView.onAction(btn);
+}
+
+function onChange(e) {
+  const t = e.target;
+  if (t.id === 'pack-file') {
+    const file = t.files?.[0];
+    t.value = '';
+    if (file) settingsView.onFile(file);
+  }
+}
+
+/** スマホの「戻る」：積んだ段（パックの中・出題中）から1つ戻る */
+function onPopState() {
+  const level = history.state?.level ?? null;
+  if (quiz.isActive() && level !== 'quiz') quiz.close();
+  if (!level) questionsView.closePack();
+  render();
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('service worker', e));
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) toast('新しいバージョンになりました。次に開いたときから使えます');
+  });
+}
+
+async function init() {
+  for (const el of $$('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
+  applyTheme(state.settings.theme);
+  setupDialogs();
+  document.addEventListener('click', onClick);
+  document.addEventListener('change', onChange);
+  document.addEventListener('input', (e) => quiz.isActive() && quiz.onInput(e));
+  document.addEventListener('keydown', (e) => quiz.isActive() && quiz.onKeydown(e));
+  document.addEventListener('focusin', (e) => quiz.isActive() && quiz.onFocusIn(e));
+  window.addEventListener('popstate', onPopState);
+  registerServiceWorker();
+  $('#app').hidden = false;
+  try {
+    state.db = await openDb();
+  } catch (e) {
+    console.error(e);
+    $('#page-title').textContent = APP_NAME;
+    $('#view').innerHTML = `<div class="warn">${icon('alert')}<span>データを保存する場所（IndexedDB）が使えません。プライベートモードでないか確認して、開き直してください。</span></div>`;
+    return;
+  }
+  render();
+}
+
+init();

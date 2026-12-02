@@ -275,3 +275,40 @@ export async function importPack(db, raw, { now = Date.now() } = {}) {
   });
   return { ok: true, packId: v.pack.id, title: v.pack.title, warnings: v.warnings, ...plan.summary };
 }
+
+/**
+ * パックを削除したら消えるもの（パックの問題・その間隔反復の状態・解いた記録・回）。削除の確認に数を出すため
+ * @param {object} db db.js の openDb の戻り値
+ */
+export async function packFootprint(db, packId) {
+  const [questions, srs, attempts, runs] = await Promise.all([
+    db.getAllByIndex('questions', 'packId', packId),
+    db.getAll('srs'),
+    db.getAll('attempts'),
+    db.getAllByIndex('runs', 'packId', packId),
+  ]);
+  const qids = new Set(questions.map((q) => q.qid));
+  return {
+    qids: [...qids],
+    srsKeys: srs.filter((s) => qids.has(s.qid)).map((s) => s.qid),
+    attemptKeys: attempts.filter((a) => qids.has(a.qid)).map((a) => a.id),
+    runKeys: runs.map((r) => r.runId),
+    questions: questions.filter((q) => !q.removed).length,
+  };
+}
+
+/**
+ * パックを削除する（パック・問題・間隔反復の状態・解いた記録・回を、まとめて消す。元に戻せない）
+ * @returns {{ questions: number, attempts: number, runs: number }} 消した数
+ */
+export async function deletePack(db, packId) {
+  const f = await packFootprint(db, packId);
+  await db.write(['packs', 'questions', 'srs', 'attempts', 'runs'], (tx) => {
+    tx.delete('packs', packId);
+    for (const k of f.qids) tx.delete('questions', k);
+    for (const k of f.srsKeys) tx.delete('srs', k);
+    for (const k of f.attemptKeys) tx.delete('attempts', k);
+    for (const k of f.runKeys) tx.delete('runs', k);
+  });
+  return { questions: f.questions, attempts: f.attemptKeys.length, runs: f.runKeys.length };
+}
