@@ -1,8 +1,9 @@
 // 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
-// フェーズ4：模試（タイマー・問題の行き来・見直し・途中保存と再開・採点・時間切れ・時間制限なし）。架空のパックだけを使う
+// フェーズ4：模試（タイマー・問題の行き来・見直し・途中保存と再開・採点・時間切れ・時間制限なし）／
+// フェーズ5：分析（分野別・推移・模試・よく間違える問題・グラフ）・模試の結果 CSV の取り込み・バックアップ。架空のパックだけを使う
 // 実行：npm run e2e（インストール済みの Chrome を使う。スクリーンショットは引数のフォルダー、なければ一時フォルダーの study-e2e）
 import { chromium } from 'playwright-core';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -181,7 +182,7 @@ await page.waitForFunction(() => document.getElementById('page-title').textConte
 ok((await text('.empty h2')) === '問題パックがありません', '模試タブ：パックがないときの案内');
 await page.click('[data-tab="stats"]');
 await page.waitForFunction(() => document.getElementById('page-title').textContent === '分析');
-ok((await text('.empty h2')) === '準備中', '分析タブは「準備中」');
+ok((await text('.empty h2')) === '問題パックがありません', '分析タブ：パックがないときの案内');
 await page.click('[data-tab="questions"]');
 await page.waitForSelector('.empty h2:text("問題パックがありません")');
 ok(true, '問題タブ：パックがないときの案内が出る');
@@ -1009,6 +1010,234 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   ok(Object.values((await progressOf()) || {}).every((p) => p.packId !== 'e2e'), '削除したパックの途中保存は消える');
   ok((await idb('runs', mp)).every((r) => r.packId !== 'e2e'), '削除したパックの模試の回も消える');
   await mc.close();
+}
+
+
+// ---------------------------------------------------------------
+// フェーズ5：分析タブ・模試の結果 CSV の取り込み・バックアップ（時計は固定：2026-12-03 21:00）
+{
+  const fc = await browser.newContext({ ...DEVICE, acceptDownloads: true });
+  const fp = await fc.newPage();
+  await fp.clock.setFixedTime(NOW);
+  watch(fp, '(phase5)');
+  const t = (sel) => text(sel, fp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const closeModal = async () => answer(true, fp);
+  const CSV_HEAD = '模試,モード,日時,問題番号,問題ID,分野,小分類,形式,結果,あなたの回答,正解,見直し,問題文,コード,選択肢';
+  /** 実物と同じ形の列（架空のデータ）。問題ID は「模試の番号-セットの中の番号」 */
+  const csvRow = (set, dt, n, result, mode = '本番（8:20）') => `${set},${mode},${dt},${n},1-${n},分野,小分類,単一選択,${result},A,A,,,,`;
+  const csvText = (rows) => `﻿${[CSV_HEAD, ...rows].join('\r\n')}\r\n`;
+  const csvFile = (name, rows) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(csvText(rows)) });
+  // 1回目（12/1）：1〜6問目が正解・7〜10問目が不正解。2回目（12/2）：1〜8問目が正解・9〜10問目が不正解
+  const run = (dt, okUntil) => Array.from({ length: 10 }, (_, i) => csvRow('サンプル1', dt, i + 1, i + 1 <= okUntil ? '正解' : '不正解'));
+  const RUN1 = run('2026-12-01 21:30', 6);
+  const RUN2 = run('2026-12-02 21:30', 8);
+  const CSV_MAIN = csvFile('mock-results.csv', [...RUN1, ...RUN2, csvRow('ぞんざいな模試', '2026-12-02 21:30', 1, '正解'), csvRow('サンプル1', '2026-12-02 21:30', 3, 'たぶん')]);
+  const attemptsN = async () => (await idb('attempts', fp)).length;
+
+  step('CSV の取り込み：パックがなければ案内・CSV でないファイルは取り込まない');
+  await fp.goto(BASE);
+  await fp.waitForSelector('#app:not([hidden])');
+  await fp.click('[data-tab="settings"]');
+  await fp.waitForSelector('[data-action="import-csv"]');
+  ok((await fp.locator('[data-action="export-backup"]').count()) === 1 && (await fp.locator('[data-action="import-backup"]').count()) === 1, '設定に「書き出す」「読み込む」');
+  ok((await t('#last-backup')) === 'まだ書き出していません', '前回の書き出し：まだ');
+  await fp.setInputFiles('#csv-file', CSV_MAIN);
+  await modalOpen(fp);
+  ok((await t('#modal')).includes('先に問題パックを取り込んでください'), 'パックがないときは「先に問題パックを」');
+  await closeModal();
+  await fp.setInputFiles('#pack-file', SAMPLE);
+  await closeModal();
+  await fp.setInputFiles('#csv-file', { name: 'memo.csv', mimeType: 'text/csv', buffer: Buffer.from('名前,点数\r\nあ,1\r\n') });
+  await modalOpen(fp);
+  ok((await t('#modal')).includes('模試の結果 CSV ではありません'), 'CSV の形でないファイルは、理由を出して取り込まない');
+  await closeModal();
+  ok((await attemptsN()) === 0, '何も保存されていない');
+
+  step('CSV の取り込み：2回分（20件）・読み取れない2行は理由つきで飛ばす・間隔反復も作る');
+  await fp.setInputFiles('#csv-file', CSV_MAIN);
+  await modalOpen(fp);
+  let m = await flat('#modal');
+  ok(m.includes('取り込んだ記録20件') && m.includes('重複でスキップ0件') && m.includes('読み取れず飛ばした2件'), `取り込んだ20件・重複0件・飛ばした2件（${m.slice(0, 80)}）`);
+  ok(m.includes('2回分') && m.includes('10問に結びつけ'), '2回分・10問に結びつけた');
+  ok(m.includes('取り込んだパックにありません') || m.includes('パックにありません'), '飛ばした理由が出る');
+  await shot('csv-imported', false, fp);
+  await closeModal();
+  const csvAtt = await idb('attempts', fp);
+  ok(csvAtt.length === 20 && csvAtt.every((a) => a.mode === 'mock' && a.source === 'csv' && a.conf === null), '記録20件（mode=mock・source=csv・自信なし）');
+  ok((await idb('runs', fp)).length === 2 && (await idb('srs', fp)).length === 10, '回2つ・間隔反復の状態10問');
+  ok((await idb('srs', fp)).find((x) => x.qid === 'sample:2-004')?.due === '2026-12-03', '履歴から間隔反復を作る：9問目は2回間違えた → 12/3 に期限');
+
+  step('CSV の取り込み：同じファイルをもう一度 → 全部重複でスキップ（増えない）');
+  await fp.setInputFiles('#csv-file', CSV_MAIN);
+  await modalOpen(fp);
+  m = await flat('#modal');
+  ok(m.includes('新しく取り込む記録はありませんでした') && m.includes('取り込んだ記録0件') && m.includes('重複でスキップ20件'), '取り込み0件・重複20件');
+  await closeModal();
+  ok((await attemptsN()) === 20 && (await idb('runs', fp)).length === 2, '記録は増えない');
+  await auditOk('設定（CSV・バックアップ）', fp);
+  await noSideScroll('設定（CSV・バックアップ）', fp);
+  await shot('settings-backup', true, fp);
+
+  step('分析タブ：分野別（弱点順・信頼度・合格の目安の線）');
+  await fp.click('[data-tab="stats"]');
+  await fp.waitForSelector('.sa-row');
+  ok((await t('#page-title')) === '分析', 'タイトルは「分析」');
+  ok((await fp.locator('.sa-row').count()) === 2, '分野2つ');
+  ok((await fp.locator('.sa-row').first().getAttribute('data-area')) === '2', '弱い分野（ことば 60%）が先');
+  ok((await flat('.sa-row:nth-child(1) .sa-value')) === '60%' && (await flat('.sa-row:nth-child(2) .sa-value')) === '100%', '正答率は最新の1回で数える：60%・100%');
+  ok((await fp.locator('.sa-row:nth-child(1) .tag.bad').count()) === 1 && (await fp.locator('.sa-row:nth-child(2) .tag').count()) === 0, '弱点の印は、弱い分野だけ');
+  ok((await fp.locator('.sa-row[data-status="reliable"]').count()) === 2, '5問ずつ解いたので、どちらも「信頼できる」');
+  ok((await fp.locator('.hbar').count()) === 2 && (await fp.locator('.hbar-target').count()) === 2, '棒（SVG）と合格の目安の線');
+  ok((await fp.locator('.hbar').first().getAttribute('aria-label')).includes('60%'), '棒に読み上げ用の名前');
+
+  step('分析タブ：直近30日の推移（棒・折れ線）。なぞる・キーボード・数字で見る');
+  ok((await flat('#trend-card .stat-line')).includes('20問') && (await flat('#trend-card .stat-line')).includes('70%') && (await flat('#trend-card .stat-line')).includes('2日'), '回答20問・正答率70%・解いた日2日');
+  ok((await fp.locator('[data-chart="trend-count"] svg').count()) === 1 && (await fp.locator('[data-chart="trend-count"] .col').count()) === 2, '棒グラフ：解いた2日分');
+  ok((await fp.locator('[data-chart="trend-rate"] .line').count()) === 1 && (await fp.locator('[data-chart="trend-rate"] .dot').count()) === 2, '折れ線：点2つ・つながる');
+  const col = await fp.locator('[data-chart="trend-count"] .col').last().boundingBox();
+  await fp.mouse.click(col.x + col.width / 2, col.y + col.height - 2);
+  ok((await t('[data-readout="trend-count"]')).includes('12月2日') && (await t('[data-readout="trend-count"]')).includes('10問'), `棒をなぞると、その日の数字（${await t('[data-readout="trend-count"]')}）`);
+  await fp.locator('[data-chart="trend-count"]').focus();
+  await fp.keyboard.press('ArrowLeft');
+  ok((await t('[data-readout="trend-count"]')).includes('12月1日'), '← で前の日');
+  await fp.click('.chart-table > summary');
+  ok((await fp.locator('.chart-table tbody tr').count()) === 2, '「数字で見る」：解いた日の表');
+
+  step('分析タブ：模試ごとの結果（折れ線・目安・CSV の回）');
+  ok((await fp.locator('[data-chart="mock"] svg').count()) === 1 && (await fp.locator('[data-chart="mock"] .refline').count()) === 1, '模試の折れ線と合格の目安の線');
+  const rows = await fp.locator('#mock-card .row-btn').allInnerTexts();
+  ok(rows.length === 2 && rows[0].replace(/\s/g, '').includes('8／10（80%）') && rows[0].includes('目安に到達') && rows[1].replace(/\s/g, '').includes('6／10（60%）') && rows[1].includes('目安に未達'), '新しい順：8／10（到達）・6／10（未達）');
+  ok((await fp.locator('#mock-card .row-static').count()) === 2 && rows[0].includes('CSVから'), 'CSV の回は、結果の画面を開かない（行だけ）');
+
+  step('分析タブ：よく間違える問題 → まとめて解く');
+  ok((await fp.locator('.weak-row').count()) === 2, '2回以上間違えた問題：2問（9・10問目）');
+  ok((await fp.locator('.weak-row').evaluateAll((es) => es.map((e) => e.dataset.qid))).join() === 'sample:2-004,sample:2-005', 'qid は 9・10問目');
+  ok((await t('.weak-row')).includes('2回 間違い') || (await flat('.weak-row')).includes('2回間違い'), '間違えた回数');
+  await auditOk('分析タブ', fp);
+  await noSideScroll('分析タブ', fp);
+  await shot('stats', true, fp);
+  await fp.click('[data-action="weak-practice"]');
+  await fp.waitForSelector('.quiz .q-card');
+  ok((await t('.quiz-label')) === 'よく間違える問題' && (await t('.quiz-count')) === '1 / 2', '「よく間違える問題」1 / 2');
+  await fp.click('[data-action="quiz-exit"]');
+  await fp.waitForSelector('.sa-row');
+  ok(true, 'やめると分析タブに戻る');
+
+  step('分析タブ：アプリの模試を解くと、模試の一覧に加わり、結果の画面を開ける');
+  await fp.click('[data-tab="mock"]');
+  await fp.waitForSelector('.row-btn[data-action="open-set"]');
+  await fp.click('.row-btn[data-action="open-set"]');
+  await fp.click('[data-action="mock-start"]');
+  await fp.waitForSelector('.mock-exam');
+  for (let i = 0; i < 9; i += 1) {
+    const before = await t('.mock-qno');
+    await fp.click('[data-action="mock-next"]');
+    await fp.waitForFunction((b) => document.querySelector('.mock-qno')?.innerText !== b, before);
+  }
+  await fp.click('.quiz-actions [data-action="mock-finish"]');
+  await answer(true, fp);
+  await fp.waitForSelector('.mock-result');
+  await fp.click('.quiz-bar [data-action="mock-exit"]');
+  await fp.waitForSelector('[data-action="mock-result"]');
+  await fp.click('[data-tab="stats"]');
+  await fp.waitForSelector('#mock-card');
+  ok((await fp.locator('#mock-card .row-btn').count()) === 3 && (await fp.locator('#mock-card [data-action="mock-result"]').count()) === 1, '模試3回（アプリで解いた1回は開ける）');
+  ok((await flat('#mock-card .row-btn:first-child')).includes('0／10（0%）'), '新しい順：0／10（全部答えなかった）');
+  await fp.click('#mock-card [data-action="mock-result"]');
+  await fp.waitForSelector('.mock-result');
+  ok((await flat('.result-score')) === '0／10問', '結果の画面が開く');
+  await fp.click('.quiz-bar [data-action="mock-exit"]');
+  await fp.waitForSelector('#mock-card');
+  ok(true, 'やめると分析タブに戻る');
+  ok((await flat('.sa-row:nth-child(1) .sa-value')) === '0%', '最新の1回が不正解なので、分野別は 0% に変わる');
+
+  step('バックアップ：書き出す（ファイル名・中身）');
+  await fp.click('[data-tab="settings"]');
+  await fp.waitForSelector('[data-action="export-backup"]');
+  const [dl] = await Promise.all([fp.waitForEvent('download'), fp.click('[data-action="export-backup"]')]);
+  ok(dl.suggestedFilename() === 'fukushu-navi-backup-20261203.json', `ファイル名 ${dl.suggestedFilename()}`);
+  const backupPath = join(OUT, 'backup.json');
+  await dl.saveAs(backupPath);
+  const bk = JSON.parse(readFileSync(backupPath, 'utf8'));
+  ok(bk.format === 'study-navi-backup' && bk.attempts.length === 30 && bk.srs.length === 10 && bk.runs.length === 3, '記録30件（CSV 20＋模試10）・予定10問・回3つ');
+  ok(!('questions' in bk) && bk.packs.length === 1 && bk.attempts.every((a) => !('id' in a)), '問題パックの本体と連番は入れない');
+  await fp.waitForFunction(() => document.getElementById('last-backup')?.innerText.includes('12月3日'));
+  ok((await t('#last-backup')).includes('21:00'), '前回の書き出しの日時が出る');
+
+  step('バックアップ：読み込む（確認 → 置き換え）。壊れたファイルは変えない');
+  await fp.setInputFiles('#csv-file', csvFile('more.csv', [csvRow('サンプル1', '2026-12-02 22:30', 1, '不正解')]));
+  await modalOpen(fp);
+  await closeModal();
+  ok((await attemptsN()) === 31, 'あとから1件ふやした（31件）');
+  await fp.setInputFiles('#backup-file', backupPath);
+  await modalOpen(fp);
+  m = await flat('#modal');
+  ok(m.includes('置き換わります') && m.includes('31→30件') && m.includes('10→10問') && m.includes('4→3回'), `確認：いま→バックアップ（31→30件・4→3回）`);
+  await shot('backup-confirm', false, fp);
+  await answer(false, fp);
+  ok((await attemptsN()) === 31, 'キャンセルすると変わらない');
+  await fp.setInputFiles('#backup-file', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('これはバックアップではない') });
+  await modalOpen(fp);
+  ok((await t('#modal')).includes('JSON として読めません'), '壊れたファイル：理由を出す');
+  await closeModal();
+  await fp.setInputFiles('#backup-file', SAMPLE);
+  await modalOpen(fp);
+  ok((await t('#modal')).includes('復習ナビのバックアップのファイルではありません'), '問題パックを選んでしまっても取り込まない');
+  await closeModal();
+  ok((await attemptsN()) === 31, '失敗しても記録は変わらない');
+  await fp.setInputFiles('#backup-file', backupPath);
+  await modalOpen(fp);
+  await answer(true, fp);
+  await modalOpen(fp);
+  ok((await flat('#modal')).includes('解いた記録30件'), '読み込み完了：30件');
+  await closeModal();
+  ok((await attemptsN()) === 30 && (await idb('srs', fp)).length === 10 && (await idb('runs', fp)).length === 3, '記録30件・予定10問・回3つに戻った');
+  ok(JSON.stringify((await idb('attempts', fp)).map(({ id, ...x }) => x)) === JSON.stringify(bk.attempts), '記録の中身も、書き出したものと同じ');
+  ok((await fp.locator('.pack-row').count()) === 1, 'パックは残る（バックアップには含まない）');
+
+  step('バックアップ：別の端末（空）に読み込むと、パックを取り込むまで使えない記録として入る');
+  {
+    const c2 = await browser.newContext({ ...DEVICE });
+    const p2 = await c2.newPage();
+    await p2.clock.setFixedTime(NOW);
+    watch(p2, '(phase5-empty)');
+    await p2.goto(BASE);
+    await p2.waitForSelector('#app:not([hidden])');
+    await p2.click('[data-tab="settings"]');
+    await p2.setInputFiles('#backup-file', backupPath);
+    await modalOpen(p2);
+    await answer(true, p2);
+    await modalOpen(p2);
+    ok((await text('#modal', p2)).includes('問題が取り込まれていない記録が 30件'), 'パックが未取り込みなら、そのことを知らせる');
+    await answer(true, p2);
+    await p2.setInputFiles('#pack-file', SAMPLE);
+    await answer(true, p2);
+    await p2.click('[data-tab="stats"]');
+    await p2.waitForSelector('.sa-row');
+    ok((await text('.sa-row:nth-child(1) .sa-value', p2)).trim() === '0%' && (await p2.locator('.chart [class]').count()) > 0, 'パックを取り込むと、分析に反映される');
+    await c2.close();
+  }
+
+  step('グラフ：幅360でもはみ出さない・向きを変えると描き直す・ライト／ダーク');
+  await fp.setViewportSize({ width: 360, height: 780 });
+  await fp.click('[data-tab="stats"]');
+  await fp.waitForSelector('[data-chart="trend-count"] svg');
+  const w360 = await fp.locator('[data-chart="trend-count"] svg').getAttribute('width');
+  await noSideScroll('分析タブ（幅360）', fp);
+  await fp.setViewportSize({ width: 600, height: 780 });
+  await fp.waitForFunction((w) => document.querySelector('[data-chart="trend-count"] svg')?.getAttribute('width') !== w, w360);
+  ok(true, `幅が変わると描き直す（${w360} → ${await fp.locator('[data-chart="trend-count"] svg').getAttribute('width')}）`);
+  await fp.setViewportSize({ width: 393, height: 852 });
+  await fp.waitForTimeout(400);
+  await shot('stats-dark', true, fp);
+  await fp.click('[data-tab="settings"]');
+  await fp.click('[data-action="theme"][data-v="light"]');
+  await fp.click('[data-tab="stats"]');
+  await fp.waitForSelector('.sa-row');
+  ok((await fp.evaluate(() => getComputedStyle(document.querySelector('.hbar-track')).fill)) !== (await fp.evaluate(() => getComputedStyle(document.querySelector('.stats-card')).backgroundColor)), 'ライトでも、棒の土台が見える');
+  await shot('stats-light', true, fp);
+  await fc.close();
 }
 
 console.log('\n---- コンソールのエラー・警告 ----');

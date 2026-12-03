@@ -1867,3 +1867,263 @@ body.in-quiz .toast {
 .rv-body .explain {
   margin-top: 12px;
 }
+
+/* ---- 分析タブ（js/views/stats.js・js/chart.js） ---- */
+
+:root {
+  --series: light-dark(#257de0, #338ced); /* グラフの色（青。スキル dataviz の1番目の色） */
+  --series-dim: light-dark(#9dc8f7, #1757ac);
+}
+
+.stats-card {
+  padding: 14px 16px;
+}
+
+.sa-list,
+.weak-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sa-row {
+  display: grid;
+  gap: 4px;
+}
+
+.sa-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sa-name {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.sa-value {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sa-sub {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.tag.unsure {
+  background: color-mix(in srgb, #e0a100 18%, transparent);
+  color: light-dark(#8a5a00, #ffc14d);
+}
+
+.hbar {
+  display: block;
+  overflow: visible;
+}
+
+.hbar-track {
+  fill: var(--surface-2);
+}
+
+.hbar-fill {
+  fill: var(--series);
+}
+
+.hbar.is-dim .hbar-fill {
+  fill: var(--series-dim);
+}
+
+.hbar-target {
+  fill: var(--ink);
+}
+
+.stat-line {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.stat-line p {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.stat-line b {
+  color: var(--ink);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-title {
+  margin: 12px 0 4px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.chart {
+  width: 100%;
+  min-height: 150px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chart:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.chart svg {
+  display: block;
+  max-width: 100%;
+}
+
+.chart .grid line {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+
+.chart .baseline {
+  stroke: var(--axis);
+  stroke-width: 1;
+}
+
+.chart .refline {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.chart .tick {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart .col {
+  fill: var(--series);
+}
+
+.chart .col.is-hover {
+  fill: var(--accent-ink);
+}
+
+.chart .line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart .dot {
+  fill: var(--series);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.chart .dot.is-hover {
+  fill: var(--accent-ink);
+  r: 5;
+}
+
+.chart-readout {
+  min-height: 2.6em;
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.chart-table {
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.chart-table > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent-ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.chart-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-table th,
+.chart-table td {
+  padding: 6px 4px;
+  border-top: 1px solid var(--grid);
+  text-align: right;
+}
+
+.chart-table th:first-child,
+.chart-table td:first-child {
+  text-align: left;
+}
+
+.mock-list {
+  padding: 0;
+}
+
+.mock-card .chart,
+#mock-card .chart {
+  margin-bottom: 0;
+}
+
+.row-static {
+  cursor: default;
+}
+
+.weak-row {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--grid);
+}
+
+.weak-row:last-child {
+  border-bottom: 0;
+}
+
+.weak-stem {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.weak-sub {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+#weak-card .btn-block {
+  margin-top: 14px;
+}
+
+.backup-now {
+  margin-bottom: 4px;
+}
+
+.backup-compare li:first-child {
+  background: none;
+  color: var(--ink-2);
+  font-size: 12px;
+  padding-top: 0;
+  padding-bottom: 0;
+}

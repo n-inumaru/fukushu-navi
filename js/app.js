@@ -11,10 +11,11 @@ import { createTodayView } from './views/today.js';
 import { createQuestionsView } from './views/questions.js';
 import { createSettingsView } from './views/settings.js';
 import { createMockView } from './views/mock.js';
+import { createStatsView } from './views/stats.js';
 import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 
-export const APP_VERSION = '0.4.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.5.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -75,6 +76,7 @@ const todayView = createTodayView(ctx);
 const questionsView = createQuestionsView(ctx);
 const settingsView = createSettingsView(ctx);
 const mockView = createMockView(ctx);
+const statsView = createStatsView(ctx);
 const quiz = createQuiz(ctx);
 const exam = createMockExam(ctx);
 
@@ -105,7 +107,7 @@ async function render() {
     else if (state.tab === 'questions') screen = await questionsView.screen();
     else if (state.tab === 'mock') screen = await mockView.screen();
     else if (state.tab === 'settings') screen = await settingsView.screen();
-    else screen = placeholder(state.tab);
+    else if (state.tab === 'stats') screen = await statsView.screen();
   } catch (e) {
     console.error(e);
     screen = { title: TABS[state.tab], html: `<div class="warn">${icon('alert')}<span>読み込めませんでした。アプリを開き直してください。</span></div>` };
@@ -114,23 +116,7 @@ async function render() {
   $('#page-title').textContent = screen.title || state.settings.appName;
   $('.topbar-back').hidden = !screen.back;
   $('#view').innerHTML = screen.html;
-}
-
-/** まだ作っていないタブ（分析） */
-function placeholder(tab) {
-  const info = {
-    stats: ['chart', '分野ごとの正答率・弱点・この1か月の推移がここに出ます。'],
-  }[tab];
-  return {
-    title: TABS[tab],
-    html: `
-      <div class="empty">
-        <div class="empty-icon">${icon(info[0])}</div>
-        <h2>準備中</h2>
-        <p>${esc(info[1])}それまでは「問題」タブで練習できます。</p>
-        <button type="button" class="btn btn-primary" data-goto="questions">${icon('book')}問題を解く</button>
-      </div>`,
-  };
+  screen.after?.($('#view')); // グラフは、画面に出してから（幅が決まってから）描く
 }
 
 function switchTab(tab) {
@@ -242,6 +228,7 @@ async function onClick(e) {
   else if (state.tab === 'today') todayView.onAction(btn);
   else if (state.tab === 'questions') questionsView.onAction(btn);
   else if (state.tab === 'mock') mockView.onAction(btn);
+  else if (state.tab === 'stats') statsView.onAction(btn);
   else if (state.tab === 'settings') settingsView.onAction(btn);
 }
 
@@ -251,6 +238,14 @@ function onChange(e) {
     const file = t.files?.[0];
     t.value = '';
     if (file) settingsView.onFile(file);
+  } else if (t.id === 'csv-file') {
+    const file = t.files?.[0];
+    t.value = '';
+    if (file) settingsView.onCsv(file);
+  } else if (t.id === 'backup-file') {
+    const file = t.files?.[0];
+    t.value = '';
+    if (file) settingsView.onBackup(file);
   } else if (t.id === 'day-start') settingsView.onDayStart(t.value);
 }
 
@@ -295,6 +290,14 @@ async function init() {
     if (!document.hidden && state.db && state.tab === 'today' && !fullscreen()) render();
   });
   window.addEventListener('pagehide', () => exam.onVisibility(true));
+  // 画面の幅が変わったら（向きを変えたとき）、分析のグラフを描き直す
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.tab === 'stats' && state.db && !fullscreen()) statsView.redraw();
+    }, 150);
+  });
   registerServiceWorker();
   $('#app').hidden = false;
   try {
