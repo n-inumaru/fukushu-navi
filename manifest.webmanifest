@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "復習ナビ",
-  "short_name": "復習ナビ",
+  "name": "弱点ナビ",
+  "short_name": "弱点ナビ",
   "description": "解く → 弱点がわかる → 忘れる頃に出る、を回す学習アプリ",
   "lang": "ja",
   "start_url": "./",

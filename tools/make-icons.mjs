@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const dir = new URL('../icons/', import.meta.url);
 const svg = readFileSync(new URL('icon.svg', dir), 'utf8');
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-const BG = '#256abf';
+const BG = '#1d2b4a'; // icons/icon.svg の背景と同じ
 
 const browser = await chromium.launch({ executablePath: CHROME });
 const page = await browser.newPage();

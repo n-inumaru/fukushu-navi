@@ -20,7 +20,7 @@ async function seeded() {
 }
 
 test('ファイル名は端末の日付', () => {
-  assert.equal(backupFileName(at(2026, 12, 3, 22, 0)), 'fukushu-navi-backup-20261203.json');
+  assert.equal(backupFileName(at(2026, 12, 3, 22, 0)), 'jakuten-navi-backup-20261203.json');
 });
 
 test('書き出し：記録・予定・回・設定。連番 id と問題パックの本体は入れない', async () => {

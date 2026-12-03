@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#256abf"/>
-  <g fill="none" stroke="#ffffff" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M400 256a144 144 0 1 1-144-144c40 0 79 16 108 44l36 36"/>
-    <path d="M400 112v80h-80"/>
-    <path d="m190 268 36 36 64-68"/>
+  <!-- 弱点ナビ：的（弱点）の中心に、ナビのピンが刺さっている。PNG は npm run icons で書き出す（背景色は tools/make-icons.mjs の BG と同じ） -->
+  <rect width="512" height="512" rx="112" fill="#1d2b4a"/>
+  <g fill="none" stroke="#ffffff" stroke-width="26">
+    <circle cx="256" cy="292" r="150"/>
+    <circle cx="256" cy="292" r="90" opacity="0.85"/>
   </g>
+  <circle cx="256" cy="292" r="34" fill="#ffffff"/>
+  <path d="M256 292C230 256 178 214 178 150a78 78 0 1 1 156 0c0 64-52 106-78 142z" fill="#ff8a3d" stroke="#1d2b4a" stroke-width="16" stroke-linejoin="round"/>
+  <circle cx="256" cy="150" r="30" fill="#1d2b4a"/>
 </svg>

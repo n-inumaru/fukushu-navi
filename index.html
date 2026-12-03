@@ -10,8 +10,8 @@
   <meta name="referrer" content="no-referrer">
   <!-- 外部への通信をすべて禁止する（データが端末の外に出ないことを、ブラウザに守らせる） -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
-  <!-- アプリの名前（仮称）：js/settings.js の APP_NAME と manifest.webmanifest も合わせる -->
-  <title>復習ナビ</title>
+  <!-- アプリの名前：js/settings.js の APP_NAME と manifest.webmanifest も合わせる -->
+  <title>弱点ナビ</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -23,7 +23,7 @@
   <div id="app" hidden>
     <header class="topbar">
       <button type="button" class="icon-btn topbar-back" data-action="back" aria-label="戻る" hidden><span data-icon="chevron-left"></span></button>
-      <h1 id="page-title" class="topbar-title">復習ナビ</h1>
+      <h1 id="page-title" class="topbar-title">弱点ナビ</h1>
     </header>
 
     <main id="view" class="view"></main>

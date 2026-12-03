@@ -1,8 +1,9 @@
 // 設定（localStorage。設計書 6）：{ dailyGoal, theme, dayStartHour, appName }
-// アプリの名前（仮称）は APP_NAME の1か所だけに置く。変えるときは、ここと index.html の title・manifest.webmanifest の name も合わせる
+// アプリの名前は APP_NAME の1か所だけに置く。変えるときは、ここと index.html の title・h1、manifest.webmanifest の name・short_name も合わせる
+// 2026-12-03 に「弱点ナビ」に決定（それまでの仮称は「復習ナビ」）。保存データの名前（study-navi）は変えない
 import { normalizeDayStartHour, DEFAULT_DAY_START_HOUR } from './dates.js';
 
-export const APP_NAME = '復習ナビ';
+export const APP_NAME = '弱点ナビ';
 export const SETTINGS_KEY = 'study-navi:settings'; // js/theme-boot.js も同じキーを読む
 export const THEMES = ['system', 'light', 'dark'];
 // テーマの初期値はダーク（夜に使うことが多いため。2026-12-03 ユーザーが決定）。js/theme-boot.js の初期値も合わせる
@@ -16,7 +17,8 @@ export function sanitizeSettings(raw) {
     dailyGoal: Number.isInteger(s.dailyGoal) && s.dailyGoal >= 1 && s.dailyGoal <= MAX_DAILY_GOAL ? s.dailyGoal : DEFAULT_SETTINGS.dailyGoal,
     theme: THEMES.includes(s.theme) ? s.theme : DEFAULT_SETTINGS.theme,
     dayStartHour: normalizeDayStartHour(s.dayStartHour),
-    appName: typeof s.appName === 'string' && s.appName.trim() && s.appName.length <= 40 ? s.appName.trim() : APP_NAME,
+    // 名前は画面で変えられないので、保存してある値（仮称のころの「復習ナビ」など）は使わず、いつも APP_NAME
+    appName: APP_NAME,
   };
 }
 

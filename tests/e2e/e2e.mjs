@@ -1,4 +1,4 @@
-// 復習ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
+// 弱点ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
 // フェーズ4：模試（タイマー・問題の行き来・見直し・途中保存と再開・採点・時間切れ・時間制限なし）／
 // フェーズ5：分析（分野別・推移・模試・よく間違える問題・グラフ）・模試の結果 CSV の取り込み・バックアップ。架空のパックだけを使う
 // 実行：npm run e2e（インストール済みの Chrome を使う。スクリーンショットは引数のフォルダー、なければ一時フォルダーの study-e2e）
@@ -169,7 +169,7 @@ const E2E_PACK = {
 step('はじめて開く：今日タブ（パックがないときの案内）。タブは5つ');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden]) .view .empty');
-ok((await page.title()) === '復習ナビ', 'タイトルは「復習ナビ」');
+ok((await page.title()) === '弱点ナビ', 'タイトルは「弱点ナビ」');
 ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', '初めて開くとダーク（端末がライトでも）');
 ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークの背景');
 ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#0d0d0d'), 'アドレスバーの色もダーク');
@@ -1156,7 +1156,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await fp.click('[data-tab="settings"]');
   await fp.waitForSelector('[data-action="export-backup"]');
   const [dl] = await Promise.all([fp.waitForEvent('download'), fp.click('[data-action="export-backup"]')]);
-  ok(dl.suggestedFilename() === 'fukushu-navi-backup-20261203.json', `ファイル名 ${dl.suggestedFilename()}`);
+  ok(dl.suggestedFilename() === 'jakuten-navi-backup-20261203.json', `ファイル名 ${dl.suggestedFilename()}`);
   const backupPath = join(OUT, 'backup.json');
   await dl.saveAs(backupPath);
   const bk = JSON.parse(readFileSync(backupPath, 'utf8'));
@@ -1183,7 +1183,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await closeModal();
   await fp.setInputFiles('#backup-file', SAMPLE);
   await modalOpen(fp);
-  ok((await t('#modal')).includes('復習ナビのバックアップのファイルではありません'), '問題パックを選んでしまっても取り込まない');
+  ok((await t('#modal')).includes('弱点ナビのバックアップのファイルではありません'), '問題パックを選んでしまっても取り込まない');
   await closeModal();
   ok((await attemptsN()) === 31, '失敗しても記録は変わらない');
   await fp.setInputFiles('#backup-file', backupPath);

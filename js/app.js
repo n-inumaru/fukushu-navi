@@ -1,4 +1,4 @@
-// 復習ナビ：画面の組み立てと操作（タブの切り替え・戻る・テーマ）。
+// 弱点ナビ：画面の組み立てと操作（タブの切り替え・戻る・テーマ）。
 // 計算は js/ の関数（grade・practice・today・srs・stats・packs）を呼ぶだけにして、ここには書かない
 
 import { openDb } from './db.js';
@@ -15,7 +15,7 @@ import { createStatsView } from './views/stats.js';
 import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 
-export const APP_VERSION = '0.5.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.6.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { validatePack, packToRecords, importPack, deletePack, packFootprint } from '../js/packs.js';
 import { activeQuestions, MAX_MS, packOverview, practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary, wrongQids } from '../js/practice.js';
 import { answer, replay, review } from '../js/srs.js';
-import { loadSettings, saveSettings, sanitizeSettings, DEFAULT_SETTINGS, SETTINGS_KEY } from '../js/settings.js';
+import { loadSettings, saveSettings, sanitizeSettings, DEFAULT_SETTINGS, SETTINGS_KEY, APP_NAME } from '../js/settings.js';
 import { richText, pct } from '../js/format.js';
 import { at, att, freshDb, samplePack, samplePackText } from './fixtures.mjs';
 
@@ -177,6 +177,15 @@ test('設定：おかしな値は初期値。変える項目だけ保存でき�
   assert.equal(saveSettings({ dailyGoal: 30 }, storage).theme, 'light', 'ほかの項目は残る');
   mem.set(SETTINGS_KEY, '{壊れた');
   assert.deepEqual(loadSettings(storage), DEFAULT_SETTINGS);
+});
+
+test('設定：アプリ名は保存してある値（仮称のころの名前）を使わず、いつも APP_NAME', () => {
+  assert.equal(APP_NAME, '弱点ナビ');
+  assert.equal(sanitizeSettings({ appName: '復習ナビ' }).appName, '弱点ナビ');
+  const mem = new Map([[SETTINGS_KEY, JSON.stringify({ dailyGoal: 30, appName: '復習ナビ' })]]);
+  const s = loadSettings({ getItem: (k) => mem.get(k) ?? null });
+  assert.equal(s.appName, '弱点ナビ');
+  assert.equal(s.dailyGoal, 30, 'ほかの設定は残る');
 });
 
 test('問題文の書式：コードと太字。ほかは無害にする', () => {
