@@ -1,9 +1,9 @@
-// 弱点ナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
+// スタディナビの通しテスト（フェーズ2：アプリの殻・パックの取り込みと削除・練習モード／フェーズ3：今日タブ・日付を進めた復習・設定／
 // フェーズ4：模試（タイマー・問題の行き来・見直し・途中保存と再開・採点・時間切れ・時間制限なし）／
 // フェーズ5：分析（分野別・推移・模試・よく間違える問題・グラフ）・模試の結果 CSV の取り込み・バックアップ。架空のパックだけを使う
 // 実行：npm run e2e（インストール済みの Chrome を使う。スクリーンショットは引数のフォルダー、なければ一時フォルダーの study-e2e）
 import { chromium } from 'playwright-core';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -169,7 +169,7 @@ const E2E_PACK = {
 step('はじめて開く：今日タブ（パックがないときの案内）。タブは5つ');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden]) .view .empty');
-ok((await page.title()) === '弱点ナビ', 'タイトルは「弱点ナビ」');
+ok((await page.title()) === 'スタディナビ', 'タイトルは「スタディナビ」');
 ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', '初めて開くとダーク（端末がライトでも）');
 ok((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(13, 13, 13)', 'ダークの背景');
 ok((await page.locator('meta[name="theme-color"]').evaluateAll((ms) => ms.map((m) => m.content))).every((c) => c === '#0d0d0d'), 'アドレスバーの色もダーク');
@@ -1159,7 +1159,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await fp.click('[data-tab="settings"]');
   await fp.waitForSelector('[data-action="export-backup"]');
   const [dl] = await Promise.all([fp.waitForEvent('download'), fp.click('[data-action="export-backup"]')]);
-  ok(dl.suggestedFilename() === 'jakuten-navi-backup-20261203.json', `ファイル名 ${dl.suggestedFilename()}`);
+  ok(dl.suggestedFilename() === 'studynavi-backup-20261203.json', `ファイル名 ${dl.suggestedFilename()}`);
   const backupPath = join(OUT, 'backup.json');
   await dl.saveAs(backupPath);
   const bk = JSON.parse(readFileSync(backupPath, 'utf8'));
@@ -1186,7 +1186,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await closeModal();
   await fp.setInputFiles('#backup-file', SAMPLE);
   await modalOpen(fp);
-  ok((await t('#modal')).includes('弱点ナビのバックアップのファイルではありません'), '問題パックを選んでしまっても取り込まない');
+  ok((await t('#modal')).includes('スタディナビのバックアップのファイルではありません'), '問題パックを選んでしまっても取り込まない');
   await closeModal();
   ok((await attemptsN()) === 31, '失敗しても記録は変わらない');
   await fp.setInputFiles('#backup-file', backupPath);
@@ -1198,6 +1198,13 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   ok((await attemptsN()) === 30 && (await idb('srs', fp)).length === 10 && (await idb('runs', fp)).length === 3, '記録30件・予定10問・回3つに戻った');
   ok(JSON.stringify((await idb('attempts', fp)).map(({ id, ...x }) => x)) === JSON.stringify(bk.attempts), '記録の中身も、書き出したものと同じ');
   ok((await fp.locator('.pack-row').count()) === 1, 'パックは残る（バックアップには含まない）');
+  // 前の名前（弱点ナビ）で書き出したファイルも、中身で判定するので読み込める
+  const oldNamePath = join(OUT, 'jakuten-navi-backup-20261203.json');
+  writeFileSync(oldNamePath, readFileSync(backupPath));
+  await fp.setInputFiles('#backup-file', oldNamePath);
+  await modalOpen(fp);
+  ok((await flat('#modal')).includes('置き換わります'), '前の名前（jakuten-navi-backup-…）のファイルも読み込める');
+  await answer(false, fp);
 
   step('バックアップ：別の端末（空）に読み込むと、パックを取り込むまで使えない記録として入る');
   {

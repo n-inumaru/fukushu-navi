@@ -14,10 +14,10 @@ export const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
 const MODES = new Set(['practice', 'review', 'mock']);
 const pad = (n) => String(n).padStart(2, '0');
 
-/** 書き出すファイル名：jakuten-navi-backup-20261203.json（端末のローカル日付） */
+/** 書き出すファイル名：studynavi-backup-20261203.json（端末のローカル日付） */
 export function backupFileName(now = Date.now()) {
   const d = new Date(now);
-  return `jakuten-navi-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
+  return `studynavi-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
 }
 
 /**
@@ -53,7 +53,7 @@ export function parseBackup(text) {
   } catch {
     return { ok: false, errors: ['JSON として読めません（バックアップのファイルではないようです）'] };
   }
-  if (!isObj(raw) || raw.format !== BACKUP_FORMAT) return { ok: false, errors: ['弱点ナビのバックアップのファイルではありません'] };
+  if (!isObj(raw) || raw.format !== BACKUP_FORMAT) return { ok: false, errors: ['スタディナビのバックアップのファイルではありません'] };
   if (!Number.isInteger(raw.version) || raw.version < 1) return { ok: false, errors: ['バックアップの版が読めません'] };
   if (raw.version > BACKUP_VERSION) return { ok: false, errors: ['このアプリより新しい版のバックアップです。アプリを新しくしてから読み込んでください'] };
   for (const k of ['attempts', 'srs', 'runs']) if (!Array.isArray(raw[k])) return { ok: false, errors: [`バックアップの中身（${k}）が読めません`] };

@@ -180,11 +180,12 @@ test('設定：おかしな値は初期値。変える項目だけ保存でき�
 });
 
 test('設定：アプリ名は保存してある値（仮称のころの名前）を使わず、いつも APP_NAME', () => {
-  assert.equal(APP_NAME, '弱点ナビ');
-  assert.equal(sanitizeSettings({ appName: '復習ナビ' }).appName, '弱点ナビ');
+  assert.equal(APP_NAME, 'スタディナビ');
+  assert.equal(sanitizeSettings({ appName: '復習ナビ' }).appName, 'スタディナビ');
+  assert.equal(sanitizeSettings({ appName: '弱点ナビ' }).appName, 'スタディナビ');
   const mem = new Map([[SETTINGS_KEY, JSON.stringify({ dailyGoal: 30, appName: '復習ナビ' })]]);
   const s = loadSettings({ getItem: (k) => mem.get(k) ?? null });
-  assert.equal(s.appName, '弱点ナビ');
+  assert.equal(s.appName, 'スタディナビ');
   assert.equal(s.dailyGoal, 30, 'ほかの設定は残る');
 });
 

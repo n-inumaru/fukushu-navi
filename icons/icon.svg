@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- 弱点ナビ：的（弱点）の中心に、ナビのピンが刺さっている。PNG は npm run icons で書き出す（背景色は tools/make-icons.mjs の BG と同じ） -->
+  <!-- 的の中心に、ナビのピンが刺さっている。PNG は npm run icons で書き出す（背景色は tools/make-icons.mjs の BG と同じ） -->
   <rect width="512" height="512" rx="112" fill="#1d2b4a"/>
   <g fill="none" stroke="#ffffff" stroke-width="26">
     <circle cx="256" cy="292" r="150"/>
