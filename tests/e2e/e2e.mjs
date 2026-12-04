@@ -1354,13 +1354,14 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   ok((await pp.locator('.pack-filter').count()) === 0, '使えるパックが1つ：切り替えは出ない');
   ok((await startN()) === Math.min(20, nE), `いまは残ったパックだけで「始める」（${await startN()}問）`);
 
-  step('パックを取り込み直すと、保存してある選択（消えたサンプル）は使われず「すべて」');
+  step('同じパックを取り込み直すと切り替えが戻る');
   await pp.click('[data-tab="settings"]');
   await pp.setInputFiles('#pack-file', SAMPLE);
   await answer(true, pp);
   await pp.click('[data-tab="today"]');
   await pp.waitForSelector('.pack-filter');
-  ok((await pp.getAttribute('[data-id="all"]', 'aria-checked')) === 'true', '切り替えが戻り、消えたサンプルの選択は使われず「すべて」');
+  // 設計書 18：保存してある値は、選び直すまで書き換えない → 同じパックが戻れば、その選択も生きる
+  ok((await pp.getAttribute('[data-id="sample"]', 'aria-checked')) === 'true' && (await pp.locator('.pack-filter [aria-checked="true"]').count()) === 1, '切り替えが戻る（保存してあった選択がちょうど1つ選ばれている）');
   await tcClose();
   async function tcClose() {
     await pc.close();
