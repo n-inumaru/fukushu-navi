@@ -195,6 +195,9 @@ export function addTime(p, deltaMs, now = p.savedAt) {
   return { ...p, usedMs: p.usedMs + d, spent: { ...p.spent, [qid]: (p.spent[qid] || 0) + d }, savedAt: now };
 }
 
+/** 何も解いていない（答えも見直しの印もない）途中保存か。誤って開いたとき「続きから」を残さないために使う */
+export const isBlankProgress = (p) => Object.keys(p.answers).length === 0 && p.flags.length === 0;
+
 /** 残り時間（秒）。時間制限がなければ null */
 export const remainingSec = (p) => (p.limitSec ? p.limitSec - p.usedMs / 1000 : null);
 

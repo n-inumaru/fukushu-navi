@@ -216,6 +216,30 @@ code {
   color: var(--ink-2);
 }
 
+.bar-exit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  padding: 0 12px 0 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.bar-exit:active {
+  background: var(--surface-2);
+}
+
+.bar-exit .icon {
+  width: 22px;
+  height: 22px;
+}
+
 .icon-btn:active {
   background: var(--surface-2);
 }

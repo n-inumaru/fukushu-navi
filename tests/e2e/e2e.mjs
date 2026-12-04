@@ -996,8 +996,11 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await answer(true, mp);
   await mp.waitForSelector('.mock-exam');
   ok((await mp.locator('.choice.is-picked').count()) === 0 && (await flat('.mock-qno')) === 'Q1／2', '最初から（答えなし・1問目）');
+  ok((await flat('.bar-exit')).includes('中断'), '左上のボタンに「中断」の文字がある');
   await mp.click('[data-action="mock-exit"]');
-  await mp.waitForSelector('.mock-resume');
+  await mp.waitForSelector('[data-action="mock-start"]');
+  ok((await t('#toast')).includes('保存していません'), '何も解いていないまま中断：保存しないと知らせる');
+  ok((await mp.locator('.mock-resume').count()) === 0 && Object.values((await progressOf()) || {}).every((p) => p.setName !== 'セットB'), '何も解いていない模試は「続きから」に残らない');
 
   step('パックを削除すると、模試の回と途中保存も消える');
   await mp.click('[data-tab="settings"]');

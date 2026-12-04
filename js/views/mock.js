@@ -1,7 +1,7 @@
 // 「模試」タブ：パックごとの模試セットの一覧 → セットの画面（始める・続きから・最初から・結果の履歴）→ 解く（js/mock-exam.js）
 // 数えるのは js/mock.js。ここでは並べるだけ
 
-import { answeredCount, clockText, fitProgress, loadAllProgress, mockSets, passCount, progressKey, pruneProgress, remainingSec, saveProgress } from '../mock.js';
+import { answeredCount, clockText, fitProgress, isBlankProgress, loadAllProgress, mockSets, passCount, progressKey, pruneProgress, remainingSec, saveProgress } from '../mock.js';
 import { dateTimeText, esc, num, pct } from '../format.js';
 import { icon } from '../icons.js';
 import { confirmDialog } from '../ui.js';
@@ -15,6 +15,12 @@ export function createMockView(ctx) {
     pruneProgress(packs.map((p) => p.id)); // 削除したパックの途中保存を消す
     const byQid = new Map(questions.map((q) => [q.qid, q]));
     const progress = loadAllProgress();
+    for (const [k, p] of Object.entries(progress)) {
+      if (isBlankProgress(p)) {
+        saveProgress(p.packId, p.setName, null); // 何も解いていない途中保存（誤って開いたとき）は消す
+        delete progress[k];
+      }
+    }
     const list = packs.map((pack) => ({
       pack,
       sets: mockSets({ pack, questions, runs }).map((s) => {

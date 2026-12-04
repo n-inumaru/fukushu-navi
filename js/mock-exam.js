@@ -7,6 +7,7 @@ import {
   answeredCount,
   clockText,
   fitProgress,
+  isBlankProgress,
   loadAllProgress,
   LOW_SEC,
   mockRecords,
@@ -65,7 +66,7 @@ export function createMockExam(ctx) {
     }
     // 制限時間はパックの今の設定（パックを更新して変わったときも）
     p = { ...p, limitSec: set.limitSec };
-    saveProgress(packId, setName, p);
+    saveProgress(packId, setName, isBlankProgress(p) ? null : p); // 何も解いていなければ残さない
     S = { mode: 'exam', pack, byQid, p, segAt: null, finishing: false };
     open();
     const left = remainingSec(p);
@@ -101,7 +102,8 @@ export function createMockExam(ctx) {
   }
 
   function persist() {
-    if (S?.mode === 'exam') saveProgress(S.p.packId, S.p.setName, S.p);
+    // 答えも見直しの印もないときは保存しない（誤って開いて閉じても、「続きから」が残らない）
+    if (S?.mode === 'exam') saveProgress(S.p.packId, S.p.setName, isBlankProgress(S.p) ? null : S.p);
   }
 
   function startClock() {
@@ -173,7 +175,11 @@ export function createMockExam(ctx) {
   function barHtml(title, right = '') {
     return `
       <header class="quiz-bar">
-        <button type="button" class="icon-btn" data-action="mock-exit" aria-label="${S.mode === 'exam' ? '中断する' : '閉じる'}">${icon('close')}</button>
+        ${
+          S.mode === 'exam'
+            ? `<button type="button" class="bar-exit" data-action="mock-exit" aria-label="中断する">${icon('close')}<span>中断</span></button>`
+            : `<button type="button" class="icon-btn" data-action="mock-exit" aria-label="閉じる">${icon('close')}</button>`
+        }
         <div class="quiz-title"><span class="quiz-label">${esc(title)}</span><span class="quiz-mode">${esc(S.pack.title)}・模試</span></div>
         ${right}
       </header>`;
@@ -458,7 +464,7 @@ export function createMockExam(ctx) {
   function exit() {
     if (S.mode === 'exam') {
       stopClock();
-      toast('途中まで保存しました。模試タブの「続きから」で再開できます');
+      toast(isBlankProgress(S.p) ? '何も解いていないので、保存していません' : '途中まで保存しました。模試タブの「続きから」で再開できます');
     }
     ctx.popLevel('mock', close);
   }

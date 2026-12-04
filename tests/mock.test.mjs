@@ -8,6 +8,7 @@ import {
   clockText,
   fitProgress,
   gradeMock,
+  isBlankProgress,
   limitSecOf,
   loadAllProgress,
   MOCK_KEY,
@@ -100,6 +101,16 @@ test('途中保存：作る・時間を足す・残り時間・答えた数', ()
   const p2 = { ...p1, answers: { [qids[0]]: [0], [qids[1]]: [], [qids[2]]: '  ', [qids[6]]: '反対' } };
   assert.equal(answeredCount(p2, byQid), 2, '空の選択・空白だけの記述は、答えていない');
   assert.equal(remainingSec({ ...p0, limitSec: null }), null, '時間制限なし');
+});
+
+test('途中保存：何も解いていない（答えも見直しの印もない）ものは「空」', () => {
+  const { pack, byQid } = loaded();
+  const qids = [...byQid.keys()];
+  const p0 = newProgress({ pack, setName: 'サンプル1', qids, now: 1000, rand: fixedRand });
+  assert.equal(isBlankProgress(p0), true, '開いただけ');
+  assert.equal(isBlankProgress({ ...p0, idx: 3, usedMs: 90_000 }), true, '問題を行き来して時間が進んだだけでも空');
+  assert.equal(isBlankProgress({ ...p0, answers: { [qids[0]]: [0] } }), false, '答えがある');
+  assert.equal(isBlankProgress({ ...p0, flags: [qids[1]] }), false, '見直しの印がある');
 });
 
 test('途中保存：localStorage に書く・読む・消す。壊れた値は読まない', () => {
