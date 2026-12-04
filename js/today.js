@@ -65,16 +65,25 @@ export function orderQuestions(packs, questions) {
  * @param {object[]} p.srs 間隔反復の状態（srs ストアの中身。qid つき）
  * @param {object[]} p.attempts 全部の記録
  * @param {number} p.goal 1日の目標
+ * @param {string} [p.packFilter] 'all' か packId。選んだパックだけで、今日やること・もう少し解く・次の復習を作る（今日の達成・連続日数は全パックの合計。設計書 18）
  * @param {number} [p.dayStartHour]
  * @param {number} p.now いまの時刻（ms）
  */
-export function todayPlan({ packs, questions, srs, attempts, goal, dayStartHour = DEFAULT_DAY_START_HOUR, now }) {
+export function todayPlan({ packs, questions, srs, attempts, goal, dayStartHour = DEFAULT_DAY_START_HOUR, now, packFilter = 'all' }) {
   const today = studyDay(now, dayStartHour);
   const ordered = orderQuestions(packs, questions);
   const srsMap = new Map(srs.map((s) => [s.qid, s]));
-  const exams = Object.fromEntries(packs.map((p) => [p.id, p.exam]));
   const done = doneTodayQids(attempts, today, dayStartHour).size;
-  const base = { questions: ordered, srs: srsMap, attempts, exams, today };
+
+  // 切り替えに出すパック：使える問題（removed でない）が1問以上あるもの。2つ以上あるときだけ絞り込める
+  const usable = packs
+    .map((p) => ({ id: p.id, title: p.title, due: ordered.filter((q) => q.packId === p.id && !q.removed && srsMap.get(q.qid)?.due <= today).length, size: ordered.filter((q) => q.packId === p.id && !q.removed).length }))
+    .filter((p) => p.size > 0);
+  const filter = usable.length >= 2 && usable.some((p) => p.id === packFilter) ? packFilter : 'all';
+  const scopedPacks = filter === 'all' ? packs : packs.filter((p) => p.id === filter);
+  const scoped = filter === 'all' ? ordered : ordered.filter((q) => q.packId === filter);
+  const exams = Object.fromEntries(scopedPacks.map((p) => [p.id, p.exam]));
+  const base = { questions: scoped, srs: srsMap, attempts, exams, today };
 
   const queue = buildQueue({ ...base, goal, doneToday: done });
   const dueCount = queue.items.filter((x) => x.kind === 'due').length;
@@ -96,7 +105,9 @@ export function todayPlan({ packs, questions, srs, attempts, goal, dayStartHour 
     newAvailable: queue.newAvailable,
     short: fitMinutes(queue.items, SHORT_MINUTES, { attempts }),
     extra,
-    next: nextDue(ordered, srsMap, today),
+    next: nextDue(scoped, srsMap, today),
+    packs: usable.map(({ id, title, due }) => ({ id, title, due })), // 今日タブの切り替えに出すもの
+    packFilter: filter, // 実際に使った値（消えたパック・知らない値は 'all'）
     hasQuestions: ordered.some((q) => !q.removed),
   };
 }

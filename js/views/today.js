@@ -11,7 +11,7 @@ export function createTodayView(ctx) {
   async function screen() {
     const [packs, questions, srs, attempts] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions'), ctx.db.getAll('srs'), ctx.db.getAll('attempts')]);
     packs.sort((a, b) => a.importedAt - b.importedAt || a.title.localeCompare(b.title, 'ja'));
-    plan = todayPlan({ packs, questions, srs, attempts, goal: ctx.settings.dailyGoal, dayStartHour: ctx.settings.dayStartHour, now: Date.now() });
+    plan = todayPlan({ packs, questions, srs, attempts, goal: ctx.settings.dailyGoal, packFilter: ctx.settings.todayPack, dayStartHour: ctx.settings.dayStartHour, now: Date.now() });
     return { title: ctx.settings.appName, back: false, html: plan.hasQuestions ? html(plan) : emptyHtml() };
   }
 
@@ -45,8 +45,21 @@ export function createTodayView(ctx) {
         <span class="meter today-meter" role="progressbar" aria-label="今日の達成" aria-valuemin="0" aria-valuemax="${p.goal}" aria-valuenow="${Math.min(p.done, p.goal)}"><span style="width:${Math.round(ratio * 100)}%"></span></span>
         <p class="today-note">${p.goalMet ? `${icon('check')}今日の目標を達成しました` : `目標まで あと${num(p.goal - p.done)}問`}</p>
       </section>
+      ${filterHtml(p)}
       ${p.items.length ? queueHtml(p) : p.goalMet ? metHtml(p) : restHtml(p)}
       ${p.next ? `<p class="hint today-next">次の復習：${esc(dayText(p.next.day))}（${num(p.next.count)}問）</p>` : ''}`;
+  }
+
+  /** パックの切り替え（使えるパックが2つ以上あるときだけ）。選んだパックだけで今日やることを作る。達成・連続は全パックの合計 */
+  function filterHtml(p) {
+    if (p.packs.length < 2) return '';
+    const chip = (id, name, due) =>
+      `<button type="button" class="chip" role="radio" aria-checked="${p.packFilter === id}" data-action="today-pack" data-id="${esc(id)}"><span class="chip-name">${esc(name)}</span>${due > 0 ? `<span class="chip-due">復習${num(due)}</span>` : ''}</button>`;
+    return `
+      <div class="pack-filter" role="radiogroup" aria-label="今日解くパック">
+        ${chip('all', 'すべて', 0)}
+        ${p.packs.map((k) => chip(k.id, k.title, k.due)).join('')}
+      </div>`;
   }
 
   function queueHtml(p) {
@@ -98,6 +111,11 @@ export function createTodayView(ctx) {
   async function onAction(btn) {
     if (!plan) return;
     const a = btn.dataset.action;
+    if (a === 'today-pack') {
+      ctx.setSettings({ todayPack: btn.dataset.id });
+      await ctx.render();
+      return;
+    }
     let items = null;
     let label = '';
     if (a === 'today-start') {

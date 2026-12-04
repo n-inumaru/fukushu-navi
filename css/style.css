@@ -1396,6 +1396,50 @@ body.in-quiz .toast {
 
 /* ---- 今日タブ（js/views/today.js） ---- */
 
+/* パックの切り替え（2つ以上あるときだけ）。幅が足りなければ折り返す */
+.pack-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--line, var(--surface-2));
+  border-radius: 22px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-due {
+  flex: none;
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+
+.chip[aria-checked="true"] {
+  border-color: var(--accent-ink);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
 .kicker {
   display: block;
   color: var(--ink-2);

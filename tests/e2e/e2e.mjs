@@ -1243,6 +1243,130 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await fc.close();
 }
 
+// ---------------------------------------------------------------
+// 今日タブのパックの絞り込み（設計書 18）：パックが1つなら出ない・2つで出る・選ぶと今日やることと出る問題が変わる・
+// 達成は全パックの合計・開き直しても残る・選んだパックを削除すると「すべて」に戻る
+{
+  const pc = await browser.newContext(DEVICE);
+  const pp = await pc.newPage();
+  const at = (iso) => new Date(`${iso}+09:00`);
+  await pp.clock.setFixedTime(at('2026-12-03T21:00:00'));
+  watch(pp, '(pack-filter)');
+  const t = (sel) => text(sel, pp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const numOf = async (sel) => Number((await t(sel)).replace(/\D/g, ''));
+  const startN = () => numOf('[data-action="today-start"]');
+  const qidNow = () => pp.getAttribute('.q-card', 'data-qid');
+  const pick = async (id) => {
+    await pp.click(`[data-action="today-pack"][data-id="${id}"]`);
+    await pp.waitForSelector(`[data-action="today-pack"][data-id="${id}"][aria-checked="true"]`);
+  };
+  const reopen = async (iso) => {
+    await pp.clock.setFixedTime(at(iso));
+    await pp.reload();
+    await pp.waitForSelector('#app:not([hidden])');
+    await pp.click('[data-tab="today"]');
+    await pp.waitForSelector('.today-goal');
+  };
+
+  step('パックの絞り込み：パックが1つのときは切り替えが出ない。2つ取り込むと出る');
+  await pp.goto(BASE);
+  await pp.waitForSelector('#app:not([hidden]) .view .empty');
+  await pp.click('[data-tab="settings"]');
+  await pp.setInputFiles('#pack-file', SAMPLE);
+  await answer(true, pp);
+  await pp.click('[data-tab="today"]');
+  await pp.waitForSelector('.today-goal');
+  ok((await pp.locator('.pack-filter').count()) === 0, 'パックが1つ：切り替えは出ない');
+  ok((await startN()) === 10, '「始める（10問）」');
+  await pp.click('[data-tab="settings"]');
+  await pp.setInputFiles('#pack-file', { name: 'e2e.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(E2E_PACK)) });
+  await answer(true, pp);
+  await pp.click('[data-tab="today"]');
+  await pp.waitForSelector('.pack-filter');
+  const nE = (await idb('questions', pp)).filter((q) => q.packId === 'e2e').length;
+  const chips = await pp.locator('.pack-filter [role="radio"]').allInnerTexts();
+  ok(chips.length === 3 && chips[0].trim() === 'すべて' && chips[1].includes('サンプル問題パック') && chips[2].includes('テスト用パック'), `切り替え：すべて＋パック2つ（取り込んだ順）：${chips.map((c) => c.trim()).join(' / ')}`);
+  ok((await pp.getAttribute('[data-id="all"]', 'aria-checked')) === 'true' && (await pp.locator('.pack-filter').getAttribute('role')) === 'radiogroup', 'はじめは「すべて」。radiogroup／radio');
+  ok((await startN()) === Math.min(20, 10 + nE), `「すべて」：全パックを混ぜる（${Math.min(20, 10 + nE)}問）`);
+  await auditOk('今日タブ（切り替えあり）', pp);
+  await noSideScroll('今日タブ（切り替えあり）', pp);
+  await shot('today-pack-filter', true, pp);
+
+  step('サンプルだけを選ぶ：今日やること・出る問題がサンプルだけ。解いた分は全体の達成に入る');
+  await pick('sample');
+  ok((await startN()) === 10 && (await numOf('.today-stat[data-k="new"] b')) === 10, '「始める（10問）」・新しい問題 10問');
+  ok((await pp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:settings')).todayPack)) === 'sample', '選んだものを保存（todayPack）');
+  await pp.click('[data-action="today-start"]');
+  await pp.waitForSelector('.quiz');
+  ok((await qidNow()).startsWith('sample:'), `出る問題はサンプルのもの（${await qidNow()}）`);
+  {
+    const qid = await qidNow();
+    const q = (await idb('questions', pp)).find((x) => x.qid === qid);
+    if (q.k === 'w') await pp.fill('#written', q.a[0]);
+    else for (const j of q.a) await pp.click(`.choices [data-ch="${j}"]`);
+    await pp.click('[data-action="check"]');
+    await pp.waitForSelector('.explain');
+    await pp.click('[data-action="conf"][data-v="unsure"]');
+    await pp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText.startsWith('2'));
+  }
+  await pp.click('[data-action="quiz-exit"]');
+  await pp.waitForSelector('.today-goal');
+  ok((await flat('.today-count')) === '1／20問', '解いた1問が達成に入る（1／20問）');
+
+  step('テスト用パックに切り替え：達成は全パックの合計のまま。出る問題はテスト用パックだけ');
+  await pick('e2e');
+  ok((await flat('.today-count')) === '1／20問', '達成は 1／20問のまま');
+  ok((await startN()) === Math.min(19, nE), `今日やること＝テスト用パックの新しい問題（目標20 − 全体で解いた1 = 19 まで）：${await startN()}問`);
+  ok((await numOf('.today-stat[data-k="due"] b')) === 0, '復習は 0問');
+  await pp.click('[data-action="today-start"]');
+  await pp.waitForSelector('.quiz');
+  ok((await qidNow()).startsWith('e2e:'), `出る問題はテスト用パックのもの（${await qidNow()}）`);
+  await pp.click('[data-action="quiz-exit"]');
+  await pp.waitForSelector('.today-goal');
+
+  step('12/4：開き直しても選んだパックが残る。選んでいないパックの復習の数がボタンに出る');
+  await pick('sample');
+  await reopen('2026-12-04T21:00:00');
+  ok((await pp.getAttribute('[data-id="sample"]', 'aria-checked')) === 'true', '開き直しても、選んだパック（サンプル）のまま');
+  ok((await t('[data-id="sample"]')).replace(/\s/g, '').includes('復習1'), 'サンプルのボタンに「復習1」');
+  await pick('e2e');
+  ok((await t('[data-id="sample"]')).replace(/\s/g, '').includes('復習1') && !(await t('[data-id="e2e"]')).includes('復習'), '選んでいなくても、サンプルの復習1が見える。テスト用は 0 なので数を出さない');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 0, 'テスト用パックを選ぶと、復習は 0問（サンプルの復習は溜まったまま）');
+  await pick('all');
+  ok((await numOf('.today-stat[data-k="due"] b')) === 1, '「すべて」に戻すと復習 1問');
+  ok((await idb('srs', pp)).some((s) => s.qid.startsWith('sample:') && s.due === '2026-12-04'), '間隔反復の状態は変わっていない（期限は 12/4 のまま）');
+
+  step('幅360：横にはみ出さない');
+  await pp.setViewportSize({ width: 360, height: 780 });
+  await noSideScroll('今日タブ（幅360・切り替えあり）', pp);
+  await shot('today-pack-filter-360', true, pp);
+  await pp.setViewportSize({ width: 393, height: 852 });
+
+  step('選んだパックを削除すると「すべて」に戻る（残りのパックが1つなので、切り替えも消える）');
+  await pick('sample');
+  await pp.click('[data-tab="settings"]');
+  await pp.click('[data-action="delete-pack"][data-id="sample"]');
+  await answer(true, pp);
+  await pp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 1);
+  await pp.click('[data-tab="today"]');
+  await pp.waitForSelector('.today-goal');
+  ok((await pp.locator('.pack-filter').count()) === 0, '使えるパックが1つ：切り替えは出ない');
+  ok((await startN()) === Math.min(20, nE), `いまは残ったパックだけで「始める」（${await startN()}問）`);
+
+  step('パックを取り込み直すと、保存してある選択（消えたサンプル）は使われず「すべて」');
+  await pp.click('[data-tab="settings"]');
+  await pp.setInputFiles('#pack-file', SAMPLE);
+  await answer(true, pp);
+  await pp.click('[data-tab="today"]');
+  await pp.waitForSelector('.pack-filter');
+  ok((await pp.getAttribute('[data-id="all"]', 'aria-checked')) === 'true', '切り替えが戻り、消えたサンプルの選択は使われず「すべて」');
+  await tcClose();
+  async function tcClose() {
+    await pc.close();
+  }
+}
+
 console.log('\n---- コンソールのエラー・警告 ----');
 console.log(problems.length ? problems.join('\n') : '（なし）');
 ok(problems.length === 0, 'コンソールにエラー・警告なし');

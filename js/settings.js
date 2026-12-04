@@ -1,4 +1,4 @@
-// 設定（localStorage。設計書 6）：{ dailyGoal, theme, dayStartHour, appName }
+// 設定（localStorage。設計書 6）：{ dailyGoal, theme, dayStartHour, appName, todayPack }
 // アプリの名前は APP_NAME の1か所だけに置く。変えるときは、ここと index.html の title・h1、manifest.webmanifest の name・short_name も合わせる
 // 2026-12-03 に「弱点ナビ」に決定（それまでの仮称は「復習ナビ」）。保存データの名前（study-navi）は変えない
 import { normalizeDayStartHour, DEFAULT_DAY_START_HOUR } from './dates.js';
@@ -7,7 +7,7 @@ export const APP_NAME = '弱点ナビ';
 export const SETTINGS_KEY = 'study-navi:settings'; // js/theme-boot.js も同じキーを読む
 export const THEMES = ['system', 'light', 'dark'];
 // テーマの初期値はダーク（夜に使うことが多いため。2026-12-03 ユーザーが決定）。js/theme-boot.js の初期値も合わせる
-export const DEFAULT_SETTINGS = Object.freeze({ dailyGoal: 20, theme: 'dark', dayStartHour: DEFAULT_DAY_START_HOUR, appName: APP_NAME });
+export const DEFAULT_SETTINGS = Object.freeze({ dailyGoal: 20, theme: 'dark', dayStartHour: DEFAULT_DAY_START_HOUR, appName: APP_NAME, todayPack: 'all' });
 export const MAX_DAILY_GOAL = 500;
 
 /** 保存してある設定を、正しい形にそろえる（おかしな値は初期値にする） */
@@ -19,6 +19,8 @@ export function sanitizeSettings(raw) {
     dayStartHour: normalizeDayStartHour(s.dayStartHour),
     // 名前は画面で変えられないので、保存してある値（仮称のころの「復習ナビ」など）は使わず、いつも APP_NAME
     appName: APP_NAME,
+    // 今日タブで選んだパック（'all' か packId）。消えたパックかどうかは、表示のたびに todayPlan が確かめる（設計書 18）
+    todayPack: typeof s.todayPack === 'string' && s.todayPack.trim() ? s.todayPack : DEFAULT_SETTINGS.todayPack,
   };
 }
 

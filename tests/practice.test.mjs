@@ -196,3 +196,15 @@ test('問題文の書式：コードと太字。ほかは無害にする', () =>
   assert.equal(pct(7, 10), '70%');
   assert.equal(pct(0, 0), '—');
 });
+
+test("設定：todayPack の既定は 'all'。文字列でない値・空は 'all'。選んだ値は保存される", () => {
+  assert.equal(DEFAULT_SETTINGS.todayPack, 'all');
+  assert.equal(sanitizeSettings({}).todayPack, 'all');
+  for (const bad of [5, null, '', '  ', {}, ['x']]) assert.equal(sanitizeSettings({ todayPack: bad }).todayPack, 'all');
+  assert.equal(sanitizeSettings({ todayPack: 'stat2' }).todayPack, 'stat2');
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
+  assert.equal(saveSettings({ todayPack: 'html5-lv2' }, storage).todayPack, 'html5-lv2');
+  assert.equal(loadSettings(storage).todayPack, 'html5-lv2');
+  assert.equal(saveSettings({ dailyGoal: 30 }, storage).todayPack, 'html5-lv2', 'ほかの項目を変えても残る');
+});

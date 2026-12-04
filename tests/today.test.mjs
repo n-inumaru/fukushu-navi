@@ -164,3 +164,84 @@ test('設定：1日の目標の「−」「＋」（決まった刻み。刻み�
   assert.equal(dayStartLabel(4), '午前4時');
   assert.equal(dayStartLabel(12), '正午');
 });
+
+// ---- パックの絞り込み（設計書 18） ----
+function world2() {
+  // パック p（a1〜a6・b1〜b4。復習が3問）と、パック r（r1〜r5。復習が2問）
+  const w = world();
+  const rq = Array.from({ length: 5 }, (_, i) => ({ qid: `r:r${i + 1}`, packId: 'r', t: '1.1.1', order: i }));
+  return {
+    ...w,
+    packs: [pack('p'), pack('r')],
+    questions: [...w.questions, ...rq],
+    srs: [...w.srs, state('r:r1', '2026-12-02'), state('r:r2', '2026-12-03'), state('r:r3', '2026-12-09')],
+  };
+}
+
+test('絞り込み：選んだパックだけで、今日やること・もう少し解く・次の復習を作る', () => {
+  const all = todayPlan({ ...world2(), goal: 20 });
+  assert.equal(all.packFilter, 'all');
+  assert.ok(all.items.some((x) => x.qid.startsWith('r:')) && all.items.some((x) => x.qid.startsWith('p:')), '「すべて」は混ぜる');
+
+  const r = todayPlan({ ...world2(), goal: 20, packFilter: 'r' });
+  assert.equal(r.packFilter, 'r');
+  assert.ok(r.items.length > 0 && r.items.every((x) => x.qid.startsWith('r:')));
+  assert.equal(r.dueCount, 2);
+  assert.equal(r.dueTotal, 2);
+  assert.equal(r.newCount, 2, 'r4・r5 だけが新しい問題（r3 は状態あり）');
+  assert.deepEqual(r.next, { day: '2026-12-09', count: 1 }, '次の復習も r の分だけ（p の 12/8 は入らない）');
+  assert.deepEqual(todayPlan({ ...world2(), goal: 20, packFilter: 'p' }).next, { day: '2026-12-08', count: 1 });
+
+  // もう少し解く
+  const w = world2();
+  w.attempts = [att('p:a1', 'ok', at(2026, 12, 3, 9))];
+  const met = todayPlan({ ...w, goal: 1, packFilter: 'r' });
+  assert.ok(met.extra.length > 0 && met.extra.every((x) => x.qid.startsWith('r:')));
+});
+
+test('絞り込み：今日の達成と連続日数は、全パックの合計のまま', () => {
+  const w = world2();
+  w.attempts = [att('p:a1', 'ok', at(2026, 12, 3, 9)), att('p:a2', 'ok', at(2026, 12, 2, 9)), att('r:r1', 'ok', at(2026, 12, 3, 10))];
+  const r = todayPlan({ ...w, goal: 20, packFilter: 'r' });
+  assert.equal(r.done, 2, 'p を解いた分も数える');
+  assert.deepEqual(r.streak, { days: 2, todayDone: true });
+  // r のキューの数は、目標 20 − 全体で解いた 2
+  const small = todayPlan({ ...w, goal: 4, packFilter: 'r' });
+  assert.equal(small.items.length, 2);
+});
+
+test('絞り込み：全体で目標に届いていれば、絞ったパックでも goalMet で、もう少し解くが出る', () => {
+  const w = world2();
+  w.attempts = [att('p:a1', 'ok', at(2026, 12, 3, 9)), att('p:a2', 'ok', at(2026, 12, 3, 10))];
+  const r = todayPlan({ ...w, goal: 2, packFilter: 'r' });
+  assert.equal(r.goalMet, true);
+  assert.equal(r.items.length, 0);
+  assert.ok(r.extra.length > 0 && r.extra.every((x) => x.qid.startsWith('r:')));
+});
+
+test("絞り込み：'all' は絞らないときと同じ。消えたパック・知らない値・パックが1つ以下は 'all'", () => {
+  const w = world2();
+  const base = todayPlan({ ...w, goal: 20 });
+  assert.deepEqual(todayPlan({ ...w, goal: 20, packFilter: 'all' }), base);
+  assert.equal(todayPlan({ ...w, goal: 20, packFilter: 'zzz' }).packFilter, 'all', '消えたパック');
+  assert.equal(todayPlan({ ...w, goal: 20, packFilter: 5 }).packFilter, 'all', '文字列でない値');
+  assert.deepEqual(todayPlan({ ...w, goal: 20, packFilter: 'zzz' }).items, base.items);
+  // r の問題が全部消えた（removed）→ 使えるパックは p だけ → 切り替えは出ず、'r' を選んでいても 'all'
+  const gone = { ...w, questions: w.questions.map((q) => (q.packId === 'r' ? { ...q, removed: true } : q)) };
+  const g = todayPlan({ ...gone, goal: 20, packFilter: 'r' });
+  assert.equal(g.packFilter, 'all');
+  assert.deepEqual(g.packs.map((x) => x.id), ['p']);
+  assert.ok(g.items.every((x) => x.qid.startsWith('p:')));
+  // パックが1つだけの世界
+  assert.equal(todayPlan({ ...world(), goal: 5, packFilter: 'p' }).packs.length, 1);
+});
+
+test('切り替えに出すパック：取り込んだ順。パックごとの復習（期限が来て、removed でない）の数', () => {
+  const w = world2();
+  w.questions = w.questions.map((q) => (q.qid === 'p:a1' ? { ...q, removed: true } : q)); // 期限が来ているが、消えた問題
+  const p = todayPlan({ ...w, goal: 20 });
+  assert.deepEqual(p.packs, [
+    { id: 'p', title: 'p', due: 2 }, // p:a2・p:b1（p:a1 は removed、p:b2 は 12/8）
+    { id: 'r', title: 'r', due: 2 },
+  ]);
+});
