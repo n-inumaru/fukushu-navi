@@ -20,6 +20,19 @@ const NOW = new Date('2026-12-03T21:00:00+09:00'); // 平日の夜（4時の区�
 console.log(`スクリーンショット：${OUT}`);
 
 const browser = await chromium.launch({ executablePath: CHROME });
+// 同期がオフのとき、外部（このテスト用サーバーの外）への通信が1つもないことを確かめる（設計書 21。Google のスクリプトも読み込まない）
+const external = [];
+const watchNet = (c) =>
+  c.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(`http://localhost:${PORT}/`) && !/^(data|blob):/.test(u)) external.push(u);
+  });
+const newContext0 = browser.newContext.bind(browser);
+browser.newContext = async (opts) => {
+  const c = await newContext0(opts);
+  watchNet(c);
+  return c;
+};
 const DEVICE = { viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' };
 const context = await browser.newContext(DEVICE);
 const page = await context.newPage();
@@ -492,6 +505,7 @@ step('インストールできるか（通常モードのChromeで判定）');
 {
   const profile = mkdtempSync(join(tmpdir(), 'study-profile-'));
   const pc = await chromium.launchPersistentContext(profile, { executablePath: CHROME, viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true });
+  watchNet(pc);
   const pp = pc.pages()[0] || (await pc.newPage());
   await pp.goto(BASE);
   await pp.waitForSelector('#app:not([hidden])');
@@ -1374,6 +1388,10 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     await pc.close();
   }
 }
+
+step('同期がオフ：最初から最後まで、外部への通信が1つもない');
+ok(external.length === 0, `外部への通信 0件${external.length ? `（${[...new Set(external)].slice(0, 5).join(', ')}）` : ''}`);
+ok((await page.evaluate(() => typeof window.google)) === 'undefined', 'Google のスクリプトを読み込んでいない');
 
 console.log('\n---- コンソールのエラー・警告 ----');
 console.log(problems.length ? problems.join('\n') : '（なし）');

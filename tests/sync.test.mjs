@@ -419,8 +419,20 @@ test('同期の状態（localStorage）：おかしな値は初期値。設定�
   const st = memStorage();
   st.setItem(SYNC_STATE_KEY, '{"enabled":"yes","deviceId":"Bad","deviceName":5,"lastSyncAt":"x","token":"secret"}');
   const s = loadSyncState(st);
-  assert.deepEqual(s, { enabled: false, deviceId: null, deviceName: '', lastSyncAt: null, settingsUpdatedAt: { dailyGoal: 0, dayStartHour: 0 }, tombstones: [] });
+  assert.deepEqual(s, { enabled: false, deviceId: null, deviceName: '', lastSyncAt: null, settingsUpdatedAt: { dailyGoal: 0, dayStartHour: 0 }, tombstones: [], accountHint: null, lastResult: null, devices: [] });
   assert.ok(!('token' in s), '知らない項目（トークンなど）は残さない');
+  // アカウントのヒントはメールの形だけ。前回の結果・端末の一覧もそろえる（フェーズC）
+  st.setItem(SYNC_STATE_KEY, JSON.stringify({
+    accountHint: 'test@example.com', lastResult: { at: 5, code: 'ok', added: 3, junk: 1 },
+    devices: [{ deviceId: ID_B, name: ' スマホ ', lastSyncAt: 9 }, { deviceId: ID_B, name: 'dup' }, { deviceId: 'Bad' }],
+  }));
+  const h = loadSyncState(st);
+  assert.equal(h.accountHint, 'test@example.com');
+  assert.deepEqual(h.lastResult, { at: 5, code: 'ok', added: 3, removed: 0, files: 0, skipped: 0 });
+  assert.deepEqual(h.devices, [{ deviceId: ID_B, name: 'スマホ', lastSyncAt: 9, unreadable: false }]);
+  st.setItem(SYNC_STATE_KEY, JSON.stringify({ accountHint: 'not an email', lastResult: { at: 5, code: 'weird' } }));
+  assert.equal(loadSyncState(st).accountHint, null);
+  assert.equal(loadSyncState(st).lastResult, null);
   st.setItem(SYNC_STATE_KEY, '{ broken');
   assert.equal(loadSyncState(st).enabled, false);
   touchSettings(['dailyGoal', 'theme'], { now: 777, storage: st });

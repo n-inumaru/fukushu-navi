@@ -442,6 +442,7 @@ export function createMockExam(ctx) {
       ctx.requestPersist?.();
       S = { mode: 'result', pack, byQid, run: rec.run, grade: rec.grade, fresh: true, filter: 'all' };
       if (timeUp) toast('時間になりました。採点しました');
+      ctx.runEnded?.(); // 採点した → 同期（オンのときだけ）
     } catch (e) {
       console.error(e);
       toast('保存できませんでした。端末の空き容量を確認して、もう一度「採点する」を押してください');

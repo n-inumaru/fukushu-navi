@@ -289,8 +289,10 @@ export function createQuiz(ctx) {
   }
 
   function next() {
-    if (S.idx >= S.qids.length - 1) S.done = true;
-    else S.idx += 1;
+    if (S.idx >= S.qids.length - 1) {
+      S.done = true;
+      ctx.runEnded?.(); // 解き終わり → 同期（オンのときだけ）
+    } else S.idx += 1;
     S.shownAt = Date.now();
     window.scrollTo({ top: 0 });
     ctx.render();
@@ -307,7 +309,10 @@ export function createQuiz(ctx) {
 
   /** やめる（解いた分は保存済み）。積んだ履歴から戻ると、app.js の onPopState が close を呼ぶ */
   function exit() {
-    if (!S.done && S.results.size) toast(`解いた${S.results.size}問の記録は保存しました`);
+    if (!S.done && S.results.size) {
+      toast(`解いた${S.results.size}問の記録は保存しました`);
+      ctx.runEnded?.(); // 途中でやめた → 解いた分を同期（オンのときだけ）
+    }
     ctx.popLevel('quiz', close);
   }
 

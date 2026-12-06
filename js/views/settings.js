@@ -1,4 +1,5 @@
-// 「設定」タブ：1日の目標・1日の区切りの時刻、問題パック（取り込み・一覧・削除）、模試の結果 CSV の取り込み、バックアップ（書き出し・読み込み）、テーマ、このアプリについて
+// 「設定」タブ：1日の目標・1日の区切りの時刻、PC とスマホの同期（設計書 21）、問題パック（取り込み・一覧・削除）、模試の結果 CSV の取り込み、
+// バックアップ（書き出し・読み込み）、テーマ、このアプリについて
 
 import { deletePack, packFootprint } from '../packs.js';
 import { importCsv } from '../csv-import.js';
@@ -7,6 +8,8 @@ import { esc, num, dateText, dateTimeText } from '../format.js';
 import { icon } from '../icons.js';
 import { confirmDialog, alertDialog, toast } from '../ui.js';
 import { goalSteps, stepGoal, dayStartLabel, DAY_START_CHOICES } from '../settings.js';
+import { cleanDeviceName, MAX_DEVICE_NAME, STALE_DAYS } from '../sync.js';
+import { RESULT_TEXT } from '../sync-run.js';
 
 const MAX_FILE_BYTES = 30 * 1024 * 1024; // 問題パックの大きさの上限（数千問でも数MB）
 const MAX_CSV_BYTES = 20 * 1024 * 1024; // 模試の結果 CSV の大きさの上限（1回45問なら数十KB）
@@ -33,6 +36,23 @@ async function readText(file) {
 }
 
 const listHtml = (rows) => `<ul class="modal-list">${rows.map(([k, v]) => `<li><span>${esc(k)}</span><b>${esc(v)}</b></li>`).join('')}</ul>`;
+const NAME_PICKS = ['PC', 'スマホ', 'タブレット'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** はじめに出す端末名（変えられる） */
+const guessDeviceName = () => (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'スマホ' : 'PC');
+
+/** 前回の結果（設定に出す文） */
+function resultText(r) {
+  if (!r) return 'まだ同期していません';
+  const base = RESULT_TEXT[r.code]?.text ?? '';
+  if (r.code !== 'ok') return base;
+  if (!r.files) return '同期しました（ほかの端末はまだありません）';
+  const parts = [r.added ? `ほかの端末から ${num(r.added)}件の記録を入れました` : 'ほかの端末から入れる記録はありませんでした'];
+  if (r.removed) parts.push(`削除したパックの記録 ${num(r.removed)}件を消しました`);
+  return `同期しました（${parts.join('。')}）`;
+}
+
 const THEME_LABELS = [
   ['system', '端末に合わせる'],
   ['light', 'ライト'],
@@ -87,6 +107,7 @@ export function createSettingsView(ctx) {
             </select>
           </label>
         </section>
+        ${syncHtml()}
         <section class="set-sec">
           <h2 class="set-title">${icon('book')}問題パック</h2>
           <p class="set-text">問題パック（.json のファイル）を選んで取り込みます。同じパックをもう一度取り込むと「更新」になり、解いた記録はそのまま引き継ぎます。</p>
@@ -123,6 +144,7 @@ export function createSettingsView(ctx) {
           <h2 class="set-title">${icon('info')}このアプリについて</h2>
           <ul class="set-list">
             <li>解いた記録・問題は、<strong>この端末の中だけ</strong>に保存します。外部には送りません。</li>
+            <li>例外：「同期」をオンにしたときだけ、解いた記録を<strong>あなたの Google ドライブのアプリ専用の場所</strong>に送ります。それ以外（ほかのサーバー・解析・広告）には送りません。</li>
             <li>消えると困るので、ときどき「バックアップ」で書き出しておくと安心です。</li>
           </ul>
         </section>
@@ -130,8 +152,181 @@ export function createSettingsView(ctx) {
       <p class="version">${esc(ctx.settings.appName)} v${esc(ctx.appVersion)}</p>`;
   }
 
+  /** PC とスマホの同期（設計書 21） */
+  function syncHtml() {
+    const v = ctx.sync.view();
+    const head = `<h2 class="set-title">${icon('sync')}PC とスマホの同期</h2>`;
+    if (!v) {
+      return `
+        <section class="set-sec" id="sync-sec">
+          ${head}
+          <p class="set-text">解いた記録を、PC とスマホなどの間で合わせます。オンにすると、記録を<strong>あなたの Google ドライブのアプリ専用の場所</strong>（ドライブのふつうのファイルからは見えない場所）に置きます。ほかには送りません。</p>
+          <ul class="set-list">
+            <li>合わせるもの：解いた記録・模試と練習の回・1日の目標・1日の区切り</li>
+            <li>問題パックは合わせません。それぞれの端末で取り込んでください</li>
+            <li>はじめて同期すると、両方の端末の記録が合わさります（どちらも消えません）</li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-block mt-12" data-action="sync-enable" data-sync-self ${busy ? 'aria-disabled="true"' : ''}>${icon('sync')}Google でログインしてオンにする</button>
+        </section>`;
+    }
+    const s = v.state;
+    const r = s.lastResult;
+    const showLogin = v.needLogin || (r && (r.code === 'login' || r.code === 'denied' || r.code === 'popup'));
+    const now = Date.now();
+    const devices = [{ deviceId: s.deviceId, name: s.deviceName, lastSyncAt: s.lastSyncAt, self: true }, ...s.devices];
+    const deviceRows = devices
+      .map((d) => {
+        const stale = d.lastSyncAt != null && now - d.lastSyncAt >= STALE_DAYS * DAY_MS;
+        const sub = [
+          d.lastSyncAt ? `最後の同期 ${dateTimeText(d.lastSyncAt)}` : 'まだ同期していません',
+          stale ? `${STALE_DAYS}日以上同期していません` : '',
+          d.unreadable ? 'ファイルを読めません' : '',
+        ].filter(Boolean);
+        return `
+          <li class="device-row${stale ? ' is-stale' : ''}${d.unreadable ? ' is-bad' : ''}">
+            <span class="device-name">${esc(d.name || '名前なし')}${d.self ? '<small>（この端末）</small>' : ''}</span>
+            <span class="device-sub">${esc(sub.join('・'))}</span>
+          </li>`;
+      })
+      .join('');
+    return `
+      <section class="set-sec" id="sync-sec">
+        ${head}
+        <ul class="modal-list sync-info">
+          <li><span>アカウント</span><b>${esc(s.accountHint || '—')}</b></li>
+          <li><span>この端末の名前</span><b>${esc(s.deviceName || '名前なし')}</b></li>
+          <li><span>最後の同期</span><b id="sync-last">${s.lastSyncAt ? esc(dateTimeText(s.lastSyncAt)) : 'まだ'}</b></li>
+        </ul>
+        <p class="sync-result${v.error ? ' is-error' : ''}" id="sync-result">${v.error ? icon('alert') : ''}<span>${v.running ? '同期しています…' : v.needLogin ? 'ログインし直してください（「ログイン」を押してください）' : esc(resultText(r))}${!v.running && r && r.code !== 'ok' ? `<small>（${esc(dateTimeText(r.at))}）</small>` : ''}</span></p>
+        <div class="btn-col">
+          ${showLogin ? `<button type="button" class="btn btn-primary btn-block" data-action="sync-login" data-sync-self>${icon('sync')}ログイン</button>` : ''}
+          <button type="button" class="btn ${showLogin ? '' : 'btn-primary '}btn-block" data-action="sync-now" data-sync-self ${v.running || busy ? 'aria-disabled="true"' : ''}>${icon('sync')}いま同期</button>
+          <button type="button" class="btn btn-block" data-action="sync-rename">端末の名前を変える</button>
+        </div>
+        <h3 class="set-sub">同期している端末</h3>
+        <ul class="device-rows">${deviceRows}</ul>
+        <p class="hint">問題パックは同期しません。ほかの端末で解いた問題は、同じパックを取り込むと使えます。</p>
+        <button type="button" class="btn btn-danger btn-block mt-12" data-action="sync-disable">同期をオフにする</button>
+      </section>`;
+  }
+
+  /** 端末の名前を聞く（入力欄に勝手にフォーカスしない。Enter はキーボードを閉じるだけ）。やめたら null */
+  async function askDeviceName({ title, okLabel, lead = '' }) {
+    const current = ctx.sync.view()?.state.deviceName || '';
+    const start = current || guessDeviceName();
+    const p = confirmDialog({
+      title,
+      html: `<p class="modal-text">ほかの端末と見分けるための名前です。</p>
+        <div class="name-picks" role="group" aria-label="よく使う名前">${NAME_PICKS.map((n) => `<button type="button" class="chip" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+        <label class="field field-tight mt-12"><span class="field-label">この端末の名前（${MAX_DEVICE_NAME}文字まで）</span>
+          <input id="sync-name" class="input" type="text" maxlength="${MAX_DEVICE_NAME}" autocomplete="off" enterkeyhint="done" value="${esc(start)}"></label>
+        ${lead}`,
+      okLabel,
+    });
+    const modal = document.getElementById('modal');
+    const input = modal.querySelector('#sync-name');
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        input.blur();
+      }
+    });
+    for (const b of modal.querySelectorAll('[data-name]')) b.addEventListener('click', () => (input.value = b.dataset.name));
+    const yes = await p;
+    if (!yes) return null;
+    return cleanDeviceName(input.value) || start;
+  }
+
+  /** 失敗をダイアログで知らせる（設定のボタンを押したときだけ。自動の同期では出さない） */
+  async function syncFailed(e, title = '同期できませんでした') {
+    const kind = e?.kind;
+    const msg =
+      kind === 'denied'
+        ? 'Google のログインが取り消されました。もう一度試すときは、ボタンを押して、Google の画面で許可してください。'
+        : kind === 'popup'
+          ? 'ログインの窓を開けませんでした。もう一度ボタンを押してください。'
+          : kind === 'offline'
+            ? '通信できませんでした。電波のある所で、もう一度試してください。'
+            : 'うまくいきませんでした。少し待って、もう一度試してください。';
+    await alertDialog({ title, message: msg });
+  }
+
+  async function enableSync() {
+    const name = await askDeviceName({
+      title: '同期をオンにする',
+      okLabel: 'ログインへ進む',
+      lead: '<p class="hint">次に Google のログインの画面が開きます。「Google はこのアプリを確認していません」と出たら「続行」を、ドライブの許可（このアプリのデータの保存）は「許可」を押してください（自分専用のテスト中のアプリのため）。</p>',
+    });
+    if (!name) return;
+    busy = true;
+    ctx.render();
+    try {
+      const r = await ctx.sync.enable(name);
+      await alertDialog({
+        title: '同期をオンにしました',
+        html: `<p class="modal-text">${esc(r ? resultText(ctx.sync.view()?.state.lastResult) : 'ログインしました。')}</p>
+          <p class="hint">これからは、開いたとき・解き終わったとき・アプリを閉じるときに、自動で同期します。ほかの端末でも、設定の「同期」をオンにしてください（同じ Google アカウントで）。</p>`,
+      });
+    } catch (e) {
+      await syncFailed(e, '同期をオンにできませんでした');
+    } finally {
+      busy = false;
+      ctx.render();
+    }
+  }
+
+  async function syncNow(login) {
+    if (busy || ctx.sync.isRunning()) return;
+    busy = true;
+    const p = login ? ctx.sync.login() : ctx.sync.syncNow();
+    ctx.render();
+    try {
+      const r = await p;
+      if (r && (r.code === 'ok' || r.code === 'partial' || r.code === 'newer')) toast(r.changed ? '同期しました（記録が増えました）' : '同期しました');
+    } catch (e) {
+      await syncFailed(e, login ? 'ログインできませんでした' : '同期できませんでした');
+    } finally {
+      busy = false;
+      ctx.render();
+    }
+  }
+
+  async function disableSync() {
+    const yes = await confirmDialog({
+      title: '同期をオフにしますか？',
+      html: `<p class="modal-text">この端末の記録は消えません。</p>
+        <p class="hint">ドライブに置いた、この端末の記録のファイルは残ります（ほかの端末は、それまでの記録で同期を続けます）。この端末に保存していたアカウントの情報は消します。オンに戻すと、また記録が合わさります。</p>`,
+      okLabel: 'オフにする',
+    });
+    if (!yes) return;
+    ctx.sync.disable();
+    toast('同期をオフにしました');
+    ctx.render();
+  }
+
   async function onAction(btn) {
     switch (btn.dataset.action) {
+      case 'sync-enable':
+        if (!busy) await enableSync();
+        break;
+      case 'sync-now':
+        await syncNow(false);
+        break;
+      case 'sync-login':
+        await syncNow(true);
+        break;
+      case 'sync-rename': {
+        const name = await askDeviceName({ title: '端末の名前を変える', okLabel: '変える' });
+        if (name) {
+          ctx.sync.rename(name);
+          toast(`端末の名前を「${name}」にしました`);
+          ctx.render();
+        }
+        break;
+      }
+      case 'sync-disable':
+        await disableSync();
+        break;
       case 'import-pack':
         document.getElementById('pack-file').click();
         break;
@@ -151,6 +346,7 @@ export function createSettingsView(ctx) {
         const next = stepGoal(ctx.settings.dailyGoal, Number(btn.dataset.dir));
         if (next !== ctx.settings.dailyGoal) {
           ctx.setSettings({ dailyGoal: next });
+          ctx.sync.touchSettings(['dailyGoal']); // 同期で、新しい方の値が勝つように
           ctx.render();
         }
         break;
@@ -269,6 +465,7 @@ export function createSettingsView(ctx) {
       }
       const b = parsed.backup;
       const [attempts, srs, runs] = await Promise.all([ctx.db.count('attempts'), ctx.db.count('srs'), ctx.db.count('runs')]);
+      const syncOn = !!ctx.sync.view();
       const yes = await confirmDialog({
         title: 'バックアップを読み込みますか？',
         html: `<p class="modal-text">${b.exportedAt ? `${esc(dateTimeText(b.exportedAt))} に書き出したバックアップです。` : 'バックアップのファイルです。'}いまの記録は消えて、次の中身に置き換わります。</p>
@@ -279,14 +476,23 @@ export function createSettingsView(ctx) {
             <li><span>模試・練習の回</span><b>${num(runs)} → ${num(b.runs.length)}回</b></li>
           </ul>
           ${parsed.dropped.attempts + parsed.dropped.srs + parsed.dropped.runs ? `<p class="hint">壊れていて読めない行は、飛ばします（記録 ${num(parsed.dropped.attempts)}・予定 ${num(parsed.dropped.srs)}・回 ${num(parsed.dropped.runs)}）。</p>` : ''}
-          <p class="hint">元に戻せません。いまの記録を残したいときは、先に「書き出す」をしてください。</p>`,
+          <p class="hint">元に戻せません。いまの記録を残したいときは、先に「書き出す」をしてください。</p>
+          ${
+            syncOn
+              ? `<p class="hint sync-note">${icon('sync')}<span><b>同期がオンです。</b>読み込んだ記録が、この端末の同期の記録になります。ただし、ほかの端末で解いた記録は、次の同期で戻ってきます（同期は記録を足し合わせるため）。戻したくないときは、先に同期をオフにしてから読み込んでください。</span></p>`
+              : '<p class="hint">同期はオフです。あとで同期をオンにすると、読み込んだ記録と、ほかの端末の記録が合わさります。</p>'
+          }`,
         okLabel: '置き換える',
         danger: true,
       });
       if (!yes) return;
       const r = await restoreBackup(ctx.db, b);
-      if (b.settings.dailyGoal != null || b.settings.dayStartHour != null) ctx.setSettings(b.settings);
+      if (b.settings.dailyGoal != null || b.settings.dayStartHour != null) {
+        ctx.setSettings(b.settings);
+        ctx.sync.touchSettings(['dailyGoal', 'dayStartHour'].filter((k) => b.settings[k] != null));
+      }
       ctx.requestPersist();
+      ctx.runEnded(); // 同期がオンなら、置き換えた記録を自分のファイルにする
       await alertDialog({
         title: 'バックアップを読み込みました',
         html: `${listHtml([
@@ -315,13 +521,15 @@ export function createSettingsView(ctx) {
           <li><span>問題</span><b>${num(f.questions)}問</b></li>
           <li><span>解いた記録</span><b>${num(f.attemptKeys.length)}件</b></li>
         </ul>
-        <p class="hint">間隔反復の予定も消えます。元に戻せません（パックは、元のファイルから取り込み直せます。解いた記録は戻りません）。</p>`,
+        <p class="hint">間隔反復の予定も消えます。元に戻せません（パックは、元のファイルから取り込み直せます。解いた記録は戻りません）。</p>
+        ${ctx.sync.view() ? '<p class="hint">同期がオンなので、ほかの端末にある、このパックの記録も次の同期で消えます（ほかの端末のパックそのものは残ります）。</p>' : ''}`,
       okLabel: '削除する',
       danger: true,
     });
     if (!yes) return;
     try {
-      await deletePack(ctx.db, id);
+      const r = await deletePack(ctx.db, id, { tombstone: true });
+      ctx.sync.packDeleted(r.tombstone); // 同期がオンなら墓標を残して、ほかの端末でも記録を消す（オフなら何もしない）
       toast(`「${pack.title}」を削除しました`);
     } catch (e) {
       console.error(e);
@@ -333,6 +541,7 @@ export function createSettingsView(ctx) {
   /** 1日の区切りの時刻（select） */
   function onDayStart(value) {
     ctx.setSettings({ dayStartHour: Number(value) });
+    ctx.sync.touchSettings(['dayStartHour']);
     toast(`1日の区切りを${dayStartLabel(ctx.settings.dayStartHour)}にしました`);
   }
 

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "e2e": "node tests/e2e/e2e.mjs",
+    "e2e": "node tests/e2e/e2e.mjs && node tests/e2e/sync.mjs",
     "serve": "node tests/e2e/serve.mjs",
     "convert-mock": "node tools/convert-mock.mjs",
     "icons": "node tools/make-icons.mjs"

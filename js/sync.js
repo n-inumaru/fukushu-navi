@@ -357,10 +357,38 @@ export async function applySyncPlan(db, plan) {
 }
 
 // ---------------------------------------------------------------- 端末に持つ同期の状態（localStorage）
-// 保存するのは、オンの印・端末ID・端末名・最終同期の時刻・設定の更新時刻・墓標だけ（設計書 21。トークンやメールは入れない）。
-// バックアップには入れない（端末ごとのもの）
+// 保存するのは、オンの印・端末ID・端末名・最終同期の時刻・設定の更新時刻・墓標・前回の結果・同期している端末の一覧と、
+// アカウントのヒント（メールアドレス。2026-12-06 案1で決定：この端末の localStorage にだけ置く。同期のファイル・バックアップには入れない）。
+// トークンは入れない（メモリだけ）。バックアップには入れない（端末ごとのもの）
 
-export const DEFAULT_SYNC_STATE = Object.freeze({ enabled: false, deviceId: null, deviceName: '', lastSyncAt: null, settingsUpdatedAt: Object.freeze({ dailyGoal: 0, dayStartHour: 0 }), tombstones: Object.freeze([]) });
+/** 前回の結果の種類（js/sync-run.js の RESULT_TEXT と合わせる） */
+export const RESULT_CODES = Object.freeze(['ok', 'partial', 'newer', 'offline', 'login', 'denied', 'popup', 'error', 'save']);
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+const MAX_DEVICES = 50;
+const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+
+export const DEFAULT_SYNC_STATE = Object.freeze({
+  enabled: false, deviceId: null, deviceName: '', lastSyncAt: null, settingsUpdatedAt: Object.freeze({ dailyGoal: 0, dayStartHour: 0 }), tombstones: Object.freeze([]),
+  accountHint: null, lastResult: null, devices: Object.freeze([]),
+});
+
+function cleanResult(r) {
+  if (!isObj(r) || !RESULT_CODES.includes(r.code) || !Number.isFinite(r.at)) return null;
+  return { at: r.at, code: r.code, added: count(r.added), removed: count(r.removed), files: count(r.files), skipped: count(r.skipped) };
+}
+
+function cleanDevices(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const d of list) {
+    if (!isObj(d) || !isDeviceId(d.deviceId) || seen.has(d.deviceId)) continue;
+    seen.add(d.deviceId);
+    out.push({ deviceId: d.deviceId, name: cleanDeviceName(d.name), lastSyncAt: Number.isFinite(d.lastSyncAt) && d.lastSyncAt > 0 ? d.lastSyncAt : null, unreadable: d.unreadable === true });
+    if (out.length >= MAX_DEVICES) break;
+  }
+  return out;
+}
 
 export function sanitizeSyncState(raw) {
   const s = isObj(raw) ? raw : {};
@@ -372,6 +400,9 @@ export function sanitizeSyncState(raw) {
     lastSyncAt: Number.isFinite(s.lastSyncAt) ? s.lastSyncAt : null,
     settingsUpdatedAt: { dailyGoal: time(u.dailyGoal), dayStartHour: time(u.dayStartHour) },
     tombstones: mergeTombstones(s.tombstones),
+    accountHint: typeof s.accountHint === 'string' && EMAIL_RE.test(s.accountHint) ? s.accountHint : null,
+    lastResult: cleanResult(s.lastResult),
+    devices: cleanDevices(s.devices),
   };
 }
 

@@ -2,7 +2,7 @@
 // 数えるのは js/today.js の todayPlan。ここでは並べるだけ。解くのは js/quiz.js の startQueue（記録の mode は 'review'）
 
 import { todayPlan, SHORT_MINUTES } from '../today.js';
-import { esc, num, dayText } from '../format.js';
+import { esc, num, dayText, dateTimeText } from '../format.js';
 import { icon } from '../icons.js';
 
 export function createTodayView(ctx) {
@@ -12,7 +12,17 @@ export function createTodayView(ctx) {
     const [packs, questions, srs, attempts] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions'), ctx.db.getAll('srs'), ctx.db.getAll('attempts')]);
     packs.sort((a, b) => a.importedAt - b.importedAt || a.title.localeCompare(b.title, 'ja'));
     plan = todayPlan({ packs, questions, srs, attempts, goal: ctx.settings.dailyGoal, packFilter: ctx.settings.todayPack, dayStartHour: ctx.settings.dayStartHour, now: Date.now() });
-    return { title: ctx.settings.appName, back: false, html: plan.hasQuestions ? html(plan) : emptyHtml() };
+    const sync = syncStatus();
+    return { title: ctx.settings.appName, back: false, html: `${sync.alert}${plan.hasQuestions ? html(plan) : emptyHtml()}${sync.line}` };
+  }
+
+  /** 同期の小さな状態（オンのときだけ）。エラーのときだけ上に目立たせて出し、押すと設定へ */
+  function syncStatus() {
+    const v = ctx.sync?.view();
+    if (!v) return { alert: '', line: '' };
+    if (v.error) return { alert: `<button type="button" class="sync-alert" data-goto="settings">${icon('alert')}<span>同期：${esc(v.text)}</span>${icon('chevron-right')}</button>`, line: '' };
+    const when = !v.running && v.state.lastSyncAt ? `（${dateTimeText(v.state.lastSyncAt)}）` : '';
+    return { alert: '', line: `<p class="sync-line" id="sync-line">${icon('sync')}<span>${esc(v.text)}${esc(when)}</span></p>` };
   }
 
   function emptyHtml() {

@@ -2195,3 +2195,151 @@ body.in-quiz .toast {
   padding-top: 0;
   padding-bottom: 0;
 }
+
+/* ---- 同期（設計書 21。設定の「同期」の節・今日タブの小さな状態） ---- */
+
+.set-sub {
+  margin: 16px 0 6px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.sync-info b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.sync-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.sync-result small {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sync-result.is-error {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+  font-weight: 700;
+}
+
+.sync-result .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+
+.device-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  display: grid;
+  padding: 8px 0;
+  border-top: 1px solid var(--grid);
+}
+
+.device-name {
+  font-size: 15px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.device-name small {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.device-sub {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.device-row.is-stale .device-name {
+  color: var(--muted);
+}
+
+.device-row.is-bad .device-sub {
+  color: var(--critical-ink);
+}
+
+.name-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sync-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.sync-note .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+}
+
+.sync-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 12px 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sync-line .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.sync-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sync-alert span {
+  flex: 1;
+}
+
+.sync-alert .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}

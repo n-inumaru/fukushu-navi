@@ -1,0 +1,411 @@
+// 同期（設計書 21・同期フェーズC）の通しテスト。Google への通信は、すべて偽物に差し替える（本物の Google にはつながない）：
+//   https://accounts.google.com/gsi/client → 偽物のログイン（tests/fake-drive.mjs の fakeGsiScript）
+//   https://www.googleapis.com/…          → 偽物のドライブ（tests/fake-drive.mjs の createFakeDrive。テストの中のメモリだけ）
+// 2つの「端末」＝別々のブラウザーの保存場所（context）で解いた記録が、同期で合体することを確かめる。アカウントは架空（test@example.com）
+// 実行：npm run e2e（e2e.mjs のあとに続けて動く）。単体では node tests/e2e/sync.mjs
+import { chromium } from 'playwright-core';
+import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startServer, PREFIX } from './serve.mjs';
+import { createFakeDrive, fakeGsiScript, FAKE_EMAIL } from '../fake-drive.mjs';
+import { fileURLToPath } from 'node:url';
+
+const OUT = process.argv[2] || join(tmpdir(), 'study-e2e', 'sync');
+mkdirSync(OUT, { recursive: true });
+const PORT = Number(process.env.E2E_SYNC_PORT) || 8135;
+const server = await startServer(PORT);
+const BASE = `http://localhost:${PORT}${PREFIX}`;
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const SAMPLE = fileURLToPath(new URL('../../samples/sample-pack.json', import.meta.url));
+const DEVICE = { viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' };
+const SYNC_KEY = 'study-navi:sync';
+console.log(`スクリーンショット：${OUT}`);
+
+const fake = createFakeDrive();
+const browser = await chromium.launch({ executablePath: CHROME });
+const problems = [];
+
+let n = 0;
+const step = (s) => console.log(`\n▶ ${s}`);
+const ok = (cond, msg) => {
+  if (!cond) throw new Error(`NG: ${msg}`);
+  console.log(`  ✓ ${msg}`);
+};
+const until = async (fn, msg, ms = 8000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await fn()) return;
+    if (Date.now() > end) throw new Error(`NG（時間切れ）: ${msg}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+
+/**
+ * 1台の「端末」：別の保存場所（context）。Google への通信は偽物に回し、外部への通信を記録する
+ * @param {string} label
+ * @param {string} iso この端末の時計（解いた記録の時刻）
+ */
+async function newDevice(label, iso) {
+  const c = await browser.newContext(DEVICE);
+  const dev = { label, c, p: null, net: [], offline: false, hits: 0 };
+  c.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(`http://localhost:${PORT}/`) && !/^(data|blob):/.test(u)) dev.net.push(u);
+  });
+  await c.route('https://accounts.google.com/**', (route) =>
+    route.request().url().startsWith('https://accounts.google.com/gsi/client')
+      ? route.fulfill({ status: 200, contentType: 'text/javascript', body: fakeGsiScript })
+      : route.fulfill({ status: 404, body: '' }),
+  );
+  await c.route('https://www.googleapis.com/**', async (route) => {
+    const req = route.request();
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    dev.hits += 1;
+    dev.lastHitAt = Date.now();
+    if (dev.offline) return route.abort('internetdisconnected');
+    const r = await fake.handle({ method: req.method(), url: req.url(), headers: req.headers(), body: req.postData() ?? '' });
+    return route.fulfill({ status: r.status, headers: { ...r.headers, ...cors }, body: r.body });
+  });
+  const p = await c.newPage();
+  dev.p = p;
+  await p.clock.setFixedTime(new Date(iso));
+  p.on('pageerror', (e) => problems.push(`pageerror(${label}): ${e.message}`));
+  p.on('console', (m) => {
+    // 偽物のドライブが返した 401・切った通信は、ブラウザーが「読み込めなかった」と出す（テストでわざと起こしているもの）
+    if ((m.type() === 'error' || m.type() === 'warning') && !m.text().startsWith('Failed to load resource')) problems.push(`${m.type()}(${label}): ${m.text()}`);
+  });
+  await p.goto(BASE);
+  await p.waitForSelector('#app:not([hidden])');
+  return dev;
+}
+
+const shot = async (dev, name, full = true) => {
+  n += 1;
+  await dev.p.waitForTimeout(300);
+  await dev.p.screenshot({ path: `${OUT}/${String(n).padStart(2, '0')}-${name}.png`, fullPage: full });
+};
+const text = (dev, sel) => dev.p.locator(sel).first().innerText();
+const modalOpen = (dev) => dev.p.waitForFunction(() => document.getElementById('modal').open);
+const answer = async (dev, yes) => {
+  await modalOpen(dev);
+  await dev.p.click(`#modal [data-answer="${yes ? 'yes' : 'no'}"]`);
+  await dev.p.waitForFunction(() => !document.getElementById('modal').open);
+};
+const idb = (dev, store) =>
+  dev.p.evaluate(
+    (s) =>
+      new Promise((resolve, reject) => {
+        const r = indexedDB.open('study-navi');
+        r.onerror = () => reject(r.error);
+        r.onsuccess = () => {
+          const g = r.result.transaction(s).objectStore(s).getAll();
+          g.onsuccess = () => {
+            resolve(g.result);
+            r.result.close();
+          };
+        };
+      }),
+    store,
+  );
+const syncState = (dev) => dev.p.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), SYNC_KEY);
+const recKeys = async (dev) => (await idb(dev, 'attempts')).map((a) => `${a.qid}@${a.ts}`).sort();
+const googleCalls = (dev) => dev.net.filter((u) => u.startsWith('https://www.googleapis.com/'));
+const fileOf = async (dev) => fake.json(`records-${(await syncState(dev)).deviceId}.json`);
+
+async function importSample(dev) {
+  await dev.p.click('[data-tab="settings"]');
+  await dev.p.setInputFiles('#pack-file', SAMPLE);
+  await answer(dev, true);
+}
+/** 問題タブのサンプルを「わからない」で k問解いて、やめる（記録は k件） */
+async function solve(dev, k) {
+  await dev.p.click('[data-tab="questions"]');
+  // 問題タブは、前に開いたパックの中のままのことがある
+  await dev.p.waitForSelector('.pack-card[data-id="sample"], [data-action="start"][data-scope="all"]');
+  if (await dev.p.locator('.pack-card[data-id="sample"]').count()) await dev.p.click('.pack-card[data-id="sample"]');
+  await dev.p.click('[data-action="start"][data-scope="all"]');
+  await dev.p.waitForSelector('.quiz');
+  for (let i = 0; i < k; i++) {
+    const before = await text(dev, '.quiz-count');
+    await dev.p.click('[data-action="dont-know"]');
+    await dev.p.waitForSelector('.explain');
+    await dev.p.click('[data-action="next"]');
+    await dev.p.waitForFunction((b) => document.querySelector('.quiz-count')?.innerText !== b, before);
+  }
+  await dev.p.click('[data-action="quiz-exit"]');
+  await dev.p.waitForFunction(() => !document.body.classList.contains('in-quiz'));
+}
+const openSettings = async (dev) => {
+  await dev.p.click('[data-tab="settings"]');
+  await dev.p.waitForSelector('#sync-sec');
+};
+/** 設定の「同期をオンにする」→ 名前 → ログイン（偽物）→ 最初の同期 */
+async function enableSync(dev, name, { pick = false } = {}) {
+  await openSettings(dev);
+  await dev.p.click('[data-action="sync-enable"]');
+  await modalOpen(dev);
+  if (pick) await dev.p.click(`#modal [data-name="${name}"]`);
+  else await dev.p.fill('#sync-name', name);
+  await dev.p.click('#modal [data-answer="yes"]');
+}
+async function syncNow(dev) {
+  const hits = dev.hits;
+  await dev.p.click('[data-action="sync-now"]');
+  // 通信が始まり、0.6秒通信がなく、ボタンが押せる（同期が終わって描き直した）まで待つ
+  await until(
+    async () => dev.hits > hits && Date.now() - dev.lastHitAt > 600 && !(await dev.p.locator('[data-action="sync-now"][aria-disabled="true"]').count()),
+    `${dev.label}：いま同期が終わる`,
+  );
+}
+
+async function auditOk(dev, label) {
+  const a = await dev.p.evaluate(() => {
+    const out = { unnamed: [], small: [] };
+    const visible = (e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[hidden]') && !e.disabled;
+    };
+    for (const e of document.querySelectorAll('button, select, input:not([type=hidden]), a[href]')) {
+      if (!visible(e)) continue;
+      const modal = document.querySelector('dialog[open]');
+      if (modal && !modal.contains(e)) continue;
+      const name = (e.getAttribute('aria-label') || e.innerText || '').trim() || (e.labels?.[0]?.innerText.trim() ?? '');
+      const id = `${e.tagName.toLowerCase()}${e.dataset.action ? `[${e.dataset.action}]` : ''}`;
+      if (!name) out.unnamed.push(id);
+      const r = e.getBoundingClientRect();
+      if (r.width < 44 || r.height < 44) out.small.push(`${id} ${Math.round(r.width)}×${Math.round(r.height)}`);
+    }
+    return out;
+  });
+  ok(a.unnamed.length === 0, `${label}：ボタン・入力欄に名前がある${a.unnamed.length ? `（${a.unnamed.join(', ')}）` : ''}`);
+  ok(a.small.length === 0, `${label}：タップの大きさが44px以上${a.small.length ? `（${a.small.join(', ')}）` : ''}`);
+  const w = await dev.p.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+  ok(w[0] <= w[1], `${label}：横にはみ出さない`);
+}
+
+// ---------------------------------------------------------------
+step('端末A（PC）：同期がオフの間は、外部への通信が1つもない');
+const A = await newDevice('A', '2026-12-06T21:00:00+09:00');
+await importSample(A);
+await solve(A, 3);
+await openSettings(A);
+ok((await text(A, '#sync-sec')).includes('Google でログインしてオンにする'), '設定に「同期」の節（オフ）');
+ok((await idb(A, 'attempts')).length === 3, 'A で3問解いた');
+ok(A.net.length === 0, `外部への通信 0件${A.net.length ? `（${A.net.join(', ')}）` : ''}`);
+ok((await A.p.evaluate(() => typeof window.google)) === 'undefined', 'Google のスクリプトを読み込んでいない');
+await auditOk(A, '設定（同期オフ）');
+await shot(A, 'settings-sync-off');
+
+step('端末A：同期をオンにする（名前 → ログイン → 最初の同期）。入力欄に勝手にフォーカスしない');
+await A.p.evaluate(() => localStorage.setItem('e2e:gsi-prefix', 'a'));
+await A.p.click('[data-action="sync-enable"]');
+await modalOpen(A);
+ok((await A.p.evaluate(() => document.activeElement?.id)) !== 'sync-name', '名前の入力欄に勝手にフォーカスしない（キーボードが出ない）');
+ok(['PC', 'スマホ'].includes(await A.p.inputValue('#sync-name')), `はじめの名前は端末から推測（${await A.p.inputValue('#sync-name')}）`);
+await A.p.click('#modal [data-name="PC"]');
+ok((await A.p.inputValue('#sync-name')) === 'PC', '「PC」を押すと名前が PC に');
+await A.p.focus('#sync-name');
+await A.p.keyboard.press('Enter');
+ok((await A.p.evaluate(() => document.getElementById('modal').open && document.activeElement?.id !== 'sync-name')), 'Enter はキーボードを閉じるだけ（ダイアログは閉じない）');
+await auditOk(A, '名前のダイアログ');
+await shot(A, 'sync-enable-name', false);
+await A.p.click('#modal [data-answer="yes"]');
+await A.p.waitForFunction(() => document.querySelector('#modal .modal-title')?.innerText === '同期をオンにしました');
+ok((await text(A, '#modal')).includes('ほかの端末はまだありません'), 'はじめての同期：ほかの端末はまだない');
+await answer(A, true);
+const stA = await syncState(A);
+ok(stA.enabled && stA.deviceName === 'PC' && stA.accountHint === FAKE_EMAIL, '同期の状態：オン・端末名 PC・アカウントのヒント（この端末の localStorage だけ）');
+ok(!JSON.stringify(stA).includes('tok-'), 'トークンは保存しない（メモリだけ）');
+ok((await A.p.evaluate(() => window.__gsiRequests.length)) === 1, 'ログインの窓は1回');
+const fA = await fileOf(A);
+ok(fA.format === 'study-navi-sync' && fA.attempts.length === 3 && fA.deviceName === 'PC', 'ドライブに A のファイル（記録3件）');
+ok(!JSON.stringify(fA).includes(FAKE_EMAIL), '同期のファイルにメールアドレスを入れない');
+ok((await text(A, '#sync-sec')).includes(FAKE_EMAIL) && (await text(A, '#sync-sec')).includes('PC（この端末）'), '設定にアカウントと「PC（この端末）」');
+ok(A.net.every((u) => u.startsWith('https://www.googleapis.com/') || u.startsWith('https://accounts.google.com/gsi/client')), '通信先は Google のログインとドライブだけ');
+await auditOk(A, '設定（同期オン）');
+await shot(A, 'settings-sync-on');
+
+step('端末B（スマホ）：別の保存場所で2問解いて、同期をオンにすると A の記録が入る');
+const B = await newDevice('B', '2026-12-06T21:30:00+09:00');
+await importSample(B);
+await solve(B, 2);
+await B.p.evaluate(() => localStorage.setItem('e2e:gsi-prefix', 'b'));
+await enableSync(B, 'Pixel 9');
+await B.p.waitForFunction(() => document.querySelector('#modal .modal-title')?.innerText === '同期をオンにしました');
+ok((await text(B, '#modal')).includes('ほかの端末から 3件の記録を入れました'), 'B：「ほかの端末から 3件の記録を入れました」');
+await answer(B, true);
+ok((await idb(B, 'attempts')).length === 5, 'B の記録は 3＋2＝5件');
+ok((await text(B, '#sync-sec')).includes('PC'), 'B の「同期している端末」に PC');
+ok(fake.byName(`records-${(await syncState(B)).deviceId}.json`).length === 1, 'ドライブに B のファイル');
+
+step('端末A：「いま同期」で B の記録が入り、両方が同じ中身・同じ復習の予定になる');
+await openSettings(A);
+await syncNow(A);
+ok((await idb(A, 'attempts')).length === 5, 'A の記録も5件');
+ok(JSON.stringify(await recKeys(A)) === JSON.stringify(await recKeys(B)), 'A と B の記録が同じ（問題と時刻）');
+const srsSort = (l) => JSON.stringify(l.sort((x, y) => (x.qid < y.qid ? -1 : 1)));
+ok(srsSort(await idb(A, 'srs')) === srsSort(await idb(B, 'srs')), 'A と B の間隔反復の予定が同じ（記録から作り直した）');
+ok((await text(A, '#sync-result')).includes('ほかの端末から 2件'), '前回の結果：ほかの端末から2件');
+ok((await text(A, '.device-rows')).includes('Pixel 9'), '「同期している端末」に Pixel 9');
+await A.p.click('[data-tab="today"]');
+await A.p.waitForSelector('#sync-line');
+ok((await text(A, '#sync-line')).includes('同期済み（12月6日 21:00）'), '今日タブに小さく「同期済み（時刻）」');
+ok((await A.p.locator('.sync-alert').count()) === 0, 'エラーでないときは目立たせない');
+await shot(A, 'today-sync-line');
+
+step('端末A：開き直す → 同期が有効なので Google のスクリプトを読み込む。最初のタップで、ヒントつきで静かにトークンを取って同期');
+A.net.length = 0;
+const listCalls = () => fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/drive/v3/files')).length;
+const lists0 = listCalls();
+await A.p.reload();
+await A.p.waitForSelector('#sync-line');
+await A.p.waitForFunction(() => !!window.google);
+ok(A.net.some((u) => u.startsWith('https://accounts.google.com/gsi/client')), '起動時に Google のスクリプトを読み込む（同期が有効なときだけ）');
+await A.p.waitForTimeout(500);
+ok(googleCalls(A).length === 0, 'タップするまでは、ドライブと通信しない（トークンがない）');
+await A.p.click('[data-tab="stats"]');
+await until(() => listCalls() > lists0, '最初のタップのあとで同期する');
+ok(JSON.stringify(await A.p.evaluate(() => window.__gsiRequests)) === JSON.stringify([FAKE_EMAIL]), '最初のタップで1回だけ、アカウントのヒントつきで取る');
+await A.p.click('[data-tab="today"]');
+ok((await A.p.evaluate(() => window.__gsiRequests.length)) === 1, '次のタップでは取らない（トークンがある）');
+
+step('解き終わったら同期する（解く画面は止めない）');
+await A.p.clock.setFixedTime(new Date('2026-12-06T21:10:00+09:00')); // 同じ問題を同じ時刻に解いた記録にならないように、時計を進める
+await solve(A, 1);
+await until(async () => (await fileOf(A)).attempts.length === 6, 'A のファイルが6件に（解き終わりの同期）');
+ok(true, 'やめたあと、少し待って同期した');
+
+step('トークン切れ（401）：記録は変わらず、エラーを目立たせる → もう一度「いま同期」で静かに取り直して同期');
+const issued = await A.p.evaluate(() => window.__gsiRequests.length);
+fake.isValid = (t) => typeof t === 'string' && t.startsWith('tok-') && !(t.startsWith('tok-a-') && Number(t.split('-')[2]) <= issued);
+const before401 = await recKeys(A);
+await openSettings(A);
+await syncNow(A);
+ok((await syncState(A)).lastResult.code === 'login', '前回の結果：ログインが切れた');
+ok((await text(A, '#sync-result')).includes('ログインが切れました'), '設定にエラーの文');
+ok((await A.p.locator('[data-action="sync-login"]').count()) === 1, '「ログイン」のボタンが出る');
+ok(JSON.stringify(await recKeys(A)) === JSON.stringify(before401), '記録は変わらない');
+// 次のタップで静かに取り直す。ここでは、静かな取り直しが失敗する（ログインを断った）場合を見る
+await A.p.evaluate(() => localStorage.setItem('e2e:gsi-mode', 'deny'));
+const silent0 = await A.p.evaluate(() => window.__gsiRequests.length);
+await A.p.click('[data-tab="today"]');
+await A.p.waitForSelector('.sync-alert');
+ok((await A.p.evaluate(() => window.__gsiRequests.length)) === silent0 + 1, 'タップで1回、静かに取り直しを試した（失敗）');
+ok((await text(A, '.sync-alert')).includes('ログインが切れました'), '今日タブの上に、目立つ同期のエラー（押すと設定へ）');
+ok((await A.p.locator('.today-goal').count()) === 1, '今日タブ自体はふつうに使える');
+await auditOk(A, '今日タブ（同期のエラー）');
+await shot(A, 'today-sync-alert');
+await A.p.click('.sync-alert');
+await A.p.waitForSelector('#sync-sec');
+await A.p.evaluate(() => localStorage.setItem('e2e:gsi-mode', 'ok'));
+const hits401 = A.hits;
+await A.p.click('[data-action="sync-login"]');
+await until(async () => A.hits > hits401 && Date.now() - A.lastHitAt > 600 && (await syncState(A)).lastResult?.code === 'ok', '「ログイン」で取り直して同期できる');
+ok((await A.p.evaluate(() => window.__gsiRequests.at(-1))) === FAKE_EMAIL, '取り直しもヒントつき');
+await A.p.waitForFunction(() => !document.querySelector('[data-action="sync-login"]'));
+ok(true, '「ログイン」のボタンは消える');
+fake.isValid = (t) => typeof t === 'string' && t.startsWith('tok-');
+
+step('オフライン：同期は黙って失敗し、解く画面は止まらない。電波が戻れば同期できる');
+A.offline = true;
+await syncNow(A);
+ok((await syncState(A)).lastResult.code === 'offline', '前回の結果：通信できない');
+ok(!(await A.p.evaluate(() => document.getElementById('modal').open)), 'ダイアログは出さない');
+await A.p.clock.setFixedTime(new Date('2026-12-06T21:20:00+09:00'));
+await solve(A, 1);
+await A.p.waitForTimeout(2000);
+ok((await idb(A, 'attempts')).length === 7, 'オフラインでも解けて、記録は端末に残る（7件）');
+await A.p.click('[data-tab="today"]');
+await A.p.waitForSelector('#sync-line');
+ok((await A.p.locator('.sync-alert').count()) === 0 && (await text(A, '#sync-line')).includes('通信できませんでした'), '今日タブ：オフラインは目立たせない（小さく出す）');
+A.offline = false;
+await openSettings(A);
+await syncNow(A);
+ok((await syncState(A)).lastResult.code === 'ok' && (await fileOf(A)).attempts.length === 7, '電波が戻ると同期できる（A のファイル7件）');
+
+step('壊れた相手のファイル：飛ばして同期し、自分の記録とファイルは壊さない');
+const badId = fake.put('records-deadbeef0001.json', '{ broken json');
+await syncNow(A);
+ok((await syncState(A)).lastResult.code === 'partial', '前回の結果：一部読めない');
+ok((await text(A, '#sync-result')).includes('一部の端末のファイルを読めませんでした'), '設定にエラーの文');
+ok((await A.p.locator('.device-row.is-bad').count()) === 1, '読めない端末に印');
+ok((await idb(A, 'attempts')).length === 7 && (await fileOf(A)).attempts.length === 7, '自分の記録・ファイルは7件のまま');
+await shot(A, 'settings-sync-partial');
+fake.files.delete(badId);
+await syncNow(A);
+ok((await syncState(A)).lastResult.code === 'ok', '壊れたファイルがなくなれば、元どおり');
+
+step('ログイン拒否：端末C は同期がオンにならず、ドライブに何も書かない');
+const C = await newDevice('C', '2026-12-06T22:00:00+09:00');
+await C.p.evaluate(() => localStorage.setItem('e2e:gsi-mode', 'deny'));
+const filesBefore = fake.files.size;
+await enableSync(C, 'タブレット', { pick: true });
+await C.p.waitForFunction(() => document.querySelector('#modal .modal-title')?.innerText === '同期をオンにできませんでした');
+ok((await text(C, '#modal')).includes('ログインが取り消されました'), '「ログインが取り消されました」');
+await answer(C, true);
+ok((await syncState(C))?.enabled !== true, '同期はオフのまま');
+ok(fake.files.size === filesBefore && googleCalls(C).length === 0, 'ドライブとは通信していない');
+await C.p.evaluate(() => localStorage.setItem('e2e:gsi-mode', 'popup'));
+await C.p.click('[data-action="sync-enable"]');
+await answer(C, true);
+await C.p.waitForFunction(() => document.querySelector('#modal .modal-title')?.innerText === '同期をオンにできませんでした');
+ok((await text(C, '#modal')).includes('窓を開けませんでした'), '窓が開けない：「もう一度ボタンを押してください」');
+await answer(C, true);
+await C.c.close();
+
+step('バックアップの読み込み：同期がオンなら、確認ダイアログに同期との関係を出す');
+await B.p.click('[data-tab="settings"]');
+const backup = { format: 'study-navi-backup', version: 1, appVersion: '0.8.0', exportedAt: Date.parse('2026-12-01T12:00:00Z'), settings: { dailyGoal: 20, dayStartHour: 4 }, packs: [], attempts: [], srs: [], runs: [] };
+await B.p.setInputFiles('#backup-file', { name: 'studynavi-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+await modalOpen(B);
+ok((await text(B, '#modal')).includes('同期がオンです') && (await text(B, '#modal')).includes('次の同期で戻ってきます'), '「同期がオンです…ほかの端末で解いた記録は、次の同期で戻ってきます」');
+await shot(B, 'backup-confirm-sync', false);
+await answer(B, false);
+
+step('パックの削除は、同期でほかの端末にも効く（墓標）');
+await A.p.clock.setFixedTime(new Date('2026-12-06T23:00:00+09:00')); // 削除は、B が解いた（21:30）よりあと
+await openSettings(A);
+await A.p.click('[data-action="delete-pack"][data-id="sample"]');
+await modalOpen(A);
+ok((await text(A, '#modal')).includes('ほかの端末にある、このパックの記録も'), '削除の確認に、同期で消えることを出す');
+await answer(A, true);
+await until(async () => (await fileOf(A)).tombstones.some((t) => t.packId === 'sample'), 'A のファイルに墓標が入る（削除のあとの同期）');
+await openSettings(B);
+await syncNow(B);
+ok((await idb(B, 'attempts')).filter((a) => a.qid.startsWith('sample:')).length === 0, 'B のサンプルの記録も消えた（生き返らない）');
+ok((await idb(B, 'questions')).length === 10, 'B のパックそのものは残る');
+
+step('同期をオフにする：ヒントを消す。開き直すと、外部への通信が1つもない');
+await openSettings(A);
+await A.p.click('[data-action="sync-disable"]');
+await answer(A, true);
+const off = await syncState(A);
+ok(off.enabled === false && off.accountHint === null, 'オフ・アカウントのヒントを消した');
+ok(!!off.deviceId && off.deviceName === 'PC', '端末ID・端末名は残す（オンに戻すと同じファイルを使う）');
+A.net.length = 0;
+await A.p.reload();
+await A.p.waitForSelector('#app:not([hidden])');
+await A.p.click('[data-tab="today"]');
+await A.p.click('[data-tab="settings"]');
+await A.p.waitForTimeout(800);
+ok(A.net.length === 0, `開き直したあと、外部への通信 0件${A.net.length ? `（${A.net.join(', ')}）` : ''}`);
+ok((await A.p.evaluate(() => typeof window.google)) === 'undefined', 'Google のスクリプトを読み込まない');
+ok((await A.p.locator('#sync-line, .sync-alert').count()) === 0, '今日タブにも同期の表示はない');
+
+step('サービスワーカーは Google への通信をキャッシュしない');
+await B.p.evaluate(() => navigator.serviceWorker.ready);
+const cached = await B.p.evaluate(async () => {
+  const urls = [];
+  for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) urls.push(r.url);
+  return urls;
+});
+ok(cached.length > 0 && cached.every((u) => u.startsWith(`http://localhost:${PORT}/`)), `キャッシュは自分のサイトのファイルだけ（${cached.length}件）`);
+
+console.log('\n---- コンソールのエラー・警告 ----');
+console.log(problems.length ? problems.join('\n') : '（なし）');
+ok(problems.length === 0, 'コンソールにエラー・警告なし');
+await browser.close();
+server.close();
+console.log('\nALL DONE（同期）');

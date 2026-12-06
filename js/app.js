@@ -14,8 +14,9 @@ import { createMockView } from './views/mock.js';
 import { createStatsView } from './views/stats.js';
 import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
+import { createSyncControl } from './sync-control.js';
 
-export const APP_VERSION = '0.7.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.8.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -70,7 +71,31 @@ const ctx = {
   importPackText,
   requestPersist,
   appVersion: APP_VERSION,
+  /** 解いた回が終わった（練習・復習・模試）→ 同期（オンのときだけ） */
+  runEnded: () => sync.runEnded(),
 };
+
+// 同期（設計書 21）。オフなら何もしない（Google のスクリプトも読み込まない＝外部との通信なし）
+const sync = createSyncControl({
+  getDb: () => state.db,
+  getSettings: () => state.settings,
+  // 同期で目標・区切りが変わったとき（ほかの端末で変えた値）。更新時刻は合体の結果のまま（touchSettings しない）
+  setSettings: (patch) => (state.settings = saveSettings(patch)),
+  appVersion: APP_VERSION,
+  onUpdate: () => refreshAfterSync(),
+});
+ctx.sync = sync;
+
+/**
+ * 同期の状態が変わった・記録が入ったら、いまの画面を描き直す。
+ * 解いている間（出題・模試）と、入力欄を使っている間は描き直さない（解く画面を邪魔しない。次に描くときに反映される）
+ */
+function refreshAfterSync() {
+  if (!state.db || fullscreen()) return;
+  const a = document.activeElement;
+  if (a && a.closest('#view') && a.matches('input, textarea, select')) return;
+  render();
+}
 
 const todayView = createTodayView(ctx);
 const questionsView = createQuestionsView(ctx);
@@ -252,7 +277,10 @@ function onChange(e) {
 /** スマホの「戻る」：積んだ段（パックの中・模試のセット・出題中・模試を解いている間）から1つ戻る */
 function onPopState() {
   const level = history.state?.level ?? null;
-  if (quiz.isActive() && level !== 'quiz') quiz.close();
+  if (quiz.isActive() && level !== 'quiz') {
+    quiz.close();
+    sync.runEnded(); // スマホの「戻る」でやめた → 解いた分を同期（オンのときだけ）
+  }
   if (exam.isActive() && level !== 'mock') exam.close();
   if (!level) {
     questionsView.closePack();
@@ -308,6 +336,7 @@ async function init() {
     $('#view').innerHTML = `<div class="warn">${icon('alert')}<span>データを保存する場所（IndexedDB）が使えません。プライベートモードでないか確認して、開き直してください。</span></div>`;
     return;
   }
+  sync.start();
   render();
 }
 
