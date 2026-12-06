@@ -43,6 +43,16 @@ export async function buildBackup(db, { settings = {}, appVersion = '', now = Da
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
+ * 解いた記録1件を調べる（同期の js/sync.js も使う）。正しければ連番 id を除いた写し、壊れていれば null
+ * 必須：qid（空でない文字列）・ts（数）・result（ok／ng）。mode はなくてもよい（あれば practice／review／mock）
+ */
+export function cleanAttempt(a) {
+  if (!(isObj(a) && typeof a.qid === 'string' && a.qid && Number.isFinite(a.ts) && (a.result === 'ok' || a.result === 'ng') && (a.mode == null || MODES.has(a.mode)))) return null;
+  const { id, ...rest } = a;
+  return rest;
+}
+
+/**
  * バックアップのファイルの中身を調べる（純粋）。壊れた行は落とす
  * @returns {{ ok: true, backup: object, dropped: { attempts: number, srs: number, runs: number } } | { ok: false, errors: string[] }}
  */
@@ -60,10 +70,8 @@ export function parseBackup(text) {
 
   const attempts = [];
   for (const a of raw.attempts) {
-    if (isObj(a) && typeof a.qid === 'string' && a.qid && Number.isFinite(a.ts) && (a.result === 'ok' || a.result === 'ng') && (a.mode == null || MODES.has(a.mode))) {
-      const { id, ...rest } = a;
-      attempts.push(rest);
-    }
+    const clean = cleanAttempt(a);
+    if (clean) attempts.push(clean);
   }
   const seen = new Set();
   const srs = [];

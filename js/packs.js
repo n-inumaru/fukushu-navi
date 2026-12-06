@@ -299,9 +299,11 @@ export async function packFootprint(db, packId) {
 
 /**
  * パックを削除する（パック・問題・間隔反復の状態・解いた記録・回を、まとめて消す。元に戻せない）
- * @returns {{ questions: number, attempts: number, runs: number }} 消した数
+ * @param {{ tombstone?: boolean, now?: number }} [opts] tombstone: true なら、返り値に同期の墓標
+ *   `{ packId, at: now, qids }` を足す（設計書 21。保存するかは呼ぶ側が決める＝js/sync.js の addTombstone。同期がオフなら残さない）
+ * @returns {{ questions: number, attempts: number, runs: number, tombstone?: { packId: string, at: number, qids: string[] } }} 消した数
  */
-export async function deletePack(db, packId) {
+export async function deletePack(db, packId, { tombstone = false, now = Date.now() } = {}) {
   const f = await packFootprint(db, packId);
   await db.write(['packs', 'questions', 'srs', 'attempts', 'runs'], (tx) => {
     tx.delete('packs', packId);
@@ -310,5 +312,8 @@ export async function deletePack(db, packId) {
     for (const k of f.attemptKeys) tx.delete('attempts', k);
     for (const k of f.runKeys) tx.delete('runs', k);
   });
-  return { questions: f.questions, attempts: f.attemptKeys.length, runs: f.runKeys.length };
+  const out = { questions: f.questions, attempts: f.attemptKeys.length, runs: f.runKeys.length };
+  // 問題がない（ほかの端末から来た）記録は、ここでは消さない。墓標は「パックID:」で始まる qid にも効くので、次の同期で消える
+  if (tombstone) out.tombstone = { packId, at: now, qids: [...f.qids].sort() };
+  return out;
 }
