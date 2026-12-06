@@ -5,3 +5,5 @@ node_modules/
 *.log
 # 本物の問題パックは入れない（入れてよいのは samples/ の架空のパックだけ）
 *.pack.json
+# 同期フェーズAの使い捨て実験ページ（設計書「21」）。アプリには入れない
+tools/sync-lab/
