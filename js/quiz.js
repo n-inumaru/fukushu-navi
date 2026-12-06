@@ -132,24 +132,31 @@ export function createQuiz(ctx) {
   }
 
   function actionsHtml(q, ans, chk) {
+    // 前の問題へ戻るボタン（誤タップで進んだときに、解説を読み直せる。答えた問題は直せない）
+    const back = S.idx > 0 ? `<button type="button" class="btn btn-side" data-action="prev">${icon('chevron-left')}前へ</button>` : '';
     if (!chk) {
       return `
         <div class="quiz-actions">
+          ${back}
           <button type="button" class="btn btn-ghost" data-action="dont-know">わからない</button>
           <button type="button" class="btn btn-primary" data-action="check" ${isAnswered(q, ans) ? '' : 'aria-disabled="true"'}>答え合わせ</button>
         </div>`;
     }
-    if (chk.result === 'ok') {
+    if (chk.result === 'ok' && !chk.conf) {
       return `
         <div class="quiz-actions has-prompt">
           <p class="quiz-prompt">正解！ 自信はありましたか？</p>
+          ${back}
           <button type="button" class="btn" data-action="conf" data-v="unsure">あやふや</button>
           <button type="button" class="btn btn-primary" data-action="conf" data-v="sure">自信あり</button>
         </div>`;
     }
     const last = S.idx === S.qids.length - 1;
+    const confNote = chk.result === 'ok' ? `<p class="quiz-prompt">自信：${chk.conf === 'sure' ? '自信あり' : 'あやふや'}（記録済み）</p>` : '';
     return `
-      <div class="quiz-actions">
+      <div class="quiz-actions${confNote ? ' has-prompt' : ''}">
+        ${confNote}
+        ${back}
         <button type="button" class="btn btn-primary" data-action="next">${last ? '結果を見る' : '次へ'}${icon('chevron-right')}</button>
       </div>`;
   }
@@ -207,6 +214,7 @@ export function createQuiz(ctx) {
     else if (a === 'check') await check(false);
     else if (a === 'dont-know') await check(true);
     else if (a === 'conf') await setConf(btn.dataset.v);
+    else if (a === 'prev') prev();
     else if (a === 'next') next();
   }
 
@@ -269,7 +277,7 @@ export function createQuiz(ctx) {
   async function setConf(conf) {
     const { qid, q } = current();
     const c = S.checks.get(qid);
-    if (!c || c.result !== 'ok') return;
+    if (!c || c.result !== 'ok' || c.conf) return; // 自信を選んだあとは変えない
     S.busy = true;
     try {
       const rec = recordAnswer({ q, answer: c.answer, conf, prev: c.prev, now: c.now, ms: c.ms, runId: S.runId, mode: mode(), dayStartHour: ctx.settings.dayStartHour });
@@ -288,7 +296,16 @@ export function createQuiz(ctx) {
     next();
   }
 
+  /** 1つ前の問題へ。答えた問題は答え・解説を見るだけ（答え合わせ済みなので選び直せない） */
+  function prev() {
+    if (S.idx <= 0) return;
+    S.idx -= 1;
+    window.scrollTo({ top: 0 });
+    ctx.render();
+  }
+
   function next() {
+    if (!S.checks.has(current().qid)) return; // 答え合わせの前は進めない
     if (S.idx >= S.qids.length - 1) {
       S.done = true;
       ctx.runEnded?.(); // 解き終わり → 同期（オンのときだけ）

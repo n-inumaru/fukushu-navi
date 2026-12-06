@@ -294,6 +294,27 @@ await shot('quiz-q2-wrong');
 await next();
 const s2 = await srsOf('sample:1-002');
 ok(s2.due === '2026-12-04' && s2.lapses === 1, '不正解 → 1日後・失敗1回');
+// 前へ：誤タップで進んだときに戻れる。答えた問題は変えられない
+const prev = async () => {
+  const before = await counter();
+  await page.click('[data-action="prev"]');
+  await page.waitForFunction((b) => document.querySelector('.quiz-count')?.innerText !== b, before);
+};
+ok((await page.locator('[data-action="prev"]').count()) === 1, 'Q3：「前へ」がある');
+await prev();
+ok((await counter()) === '2 / 10', '前へ → 2 / 10');
+ok((await text('.verdict')).includes('不正解'), '戻ると正誤と解説が残っている');
+await page.click('.choices [data-ch="0"]', { force: true });
+ok((await page.locator('.choice.is-wrong').count()) === 1 && (await text('.verdict')).includes('不正解'), '答えた問題は選び直せない');
+ok((await idb('attempts')).length === 2, '戻っても記録は増えない');
+await prev();
+ok((await counter()) === '1 / 10', '前へ → 1 / 10');
+ok((await page.locator('[data-action="conf"]').count()) === 0, '自信を選んだ問題では、自信をもう一度聞かない');
+ok((await text('.quiz-prompt')).includes('自信あり'), '選んだ自信を表示');
+ok((await page.locator('[data-action="prev"]').count()) === 0, '1問目に「前へ」はない');
+await next();
+await next();
+ok((await counter()) === '3 / 10', '次へ → 次へで元の問題に戻る');
 // Q3 記述（半角の答え）：オートフォーカスしない・英字キーボード・Enter は閉じるだけ
 ok((await page.locator('#written').count()) === 1, 'Q3：記述の入力欄');
 ok((await page.evaluate(() => document.activeElement?.id)) !== 'written', '入力欄に自動でフォーカスしない');
