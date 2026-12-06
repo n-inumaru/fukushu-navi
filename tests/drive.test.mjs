@@ -6,7 +6,8 @@ import { createDrive, createGoogleAuth, DriveError, GSI_URL, SCOPE } from '../js
 import { syncOnce, createSyncer, failureCode, RESULT_TEXT } from '../js/sync-run.js';
 import { loadSyncState, saveSyncState, touchSettings, syncFileName, buildSyncFile, SYNC_VERSION, RESULT_CODES } from '../js/sync.js';
 import { loadSettings, saveSettings } from '../js/settings.js';
-import { importPack } from '../js/packs.js';
+import { importPack, validatePack, packHash } from '../js/packs.js';
+import { packFileName } from '../js/pack-sync.js';
 import { answer } from '../js/srs.js';
 import { studyDay } from '../js/dates.js';
 import { createFakeDrive, fakeGoogle, FAKE_EMAIL } from './fake-drive.mjs';
@@ -193,7 +194,7 @@ test('ログイン：スクリプトが読み込めない（オフライン）�
 
 // ---------------------------------------------------------------- sync-run.js：同期1回
 
-test('同期1回：2台で解いた記録が合体し、同じ srs になる。ドライブには端末ごとに1つのファイル', async () => {
+test('同期1回：2台で解いた記録が合体し、同じ srs になる。ドライブには端末ごとに1つのファイルと、同じパックは1つだけ', async () => {
   const fake = createFakeDrive();
   const A = await device(ID_A, 'PC', fake);
   const B = await device(ID_B, 'スマホ', fake);
@@ -212,7 +213,9 @@ test('同期1回：2台で解いた記録が合体し、同じ srs になる。�
   assert.equal((await strip(A.db)).length, 3);
   assert.deepEqual(await A.db.getAll('srs'), await B.db.getAll('srs'));
 
-  assert.deepEqual([...fake.files.values()].map((f) => f.name).sort(), [syncFileName(ID_A), syncFileName(ID_B)]);
+  const sampleFile = packFileName('sample', packHash(validatePack(samplePackText()).pack));
+  assert.deepEqual([...fake.files.values()].map((f) => f.name).sort(), [sampleFile, syncFileName(ID_A), syncFileName(ID_B)]);
+  assert.equal(fake.calls.filter((c) => c.method === 'POST').length, 3, '同じ中身のパックは1回だけ送る（A の記録・パック・B の記録）');
   const fileA = fake.json(syncFileName(ID_A));
   assert.equal(fileA.deviceName, 'PC');
   assert.equal(fileA.attempts.length, 3);
@@ -221,7 +224,7 @@ test('同期1回：2台で解いた記録が合体し、同じ srs になる。�
 
   const sa = loadSyncState(A.storage);
   assert.equal(sa.lastSyncAt, at(2026, 12, 6, 11));
-  assert.deepEqual(sa.lastResult, { at: at(2026, 12, 6, 11), code: 'ok', added: 2, removed: 0, files: 1, skipped: 0 });
+  assert.deepEqual(sa.lastResult, { at: at(2026, 12, 6, 11), code: 'ok', added: 2, removed: 0, files: 1, skipped: 0, packsIn: 0, packsGone: 0 });
   assert.deepEqual(sa.devices, [{ deviceId: ID_B, name: 'スマホ', lastSyncAt: at(2026, 12, 6, 10), unreadable: false }]);
   assert.ok(!A.storage.map.get('study-navi:sync').includes('tok-'), '同期の状態にトークンを入れない');
 });

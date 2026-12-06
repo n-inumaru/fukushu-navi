@@ -16,7 +16,7 @@ import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 import { createSyncControl } from './sync-control.js';
 
-export const APP_VERSION = '0.8.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.9.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -212,8 +212,10 @@ async function importPackText(text) {
     html: `<p class="modal-text">「${esc(r.title)}」</p>
       <ul class="modal-list">${lines.map(([k, v]) => `<li><span>${esc(k)}</span><b>${v}問</b></li>`).join('')}</ul>
       ${r.isUpdate ? '<p class="hint">解いた記録は、そのまま引き継ぎます。パックから消えた問題も、記録は残します。</p>' : ''}
+      ${sync.view() ? '<p class="hint">同期がオンなので、ほかの端末にも次の同期でこのパックが入ります（同じパックは、版の新しい方になります）。</p>' : ''}
       ${r.warnings.length ? `<p class="hint">${r.warnings.map(esc).join('<br>')}</p>` : ''}`,
   });
+  sync.runEnded(); // 同期がオンなら、取り込んだパックをドライブに送る（オフなら何もしない）
   return true;
 }
 

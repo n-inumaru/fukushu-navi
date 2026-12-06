@@ -1,18 +1,21 @@
 // 同期1回の流れと、間引き（設計書 21「しくみ」・同期フェーズC）。画面には依存しない（db・drive・保存先は引数で渡す）
 //
 // 同期1回：①ドライブの一覧 → ②ほかの端末のファイルを読む → ③合体の計画（js/sync.js）→ ④⑤ IndexedDB に入れて srs を作り直す
-//         → ⑥自分のファイルを、合体したあとの端末の記録の全部で上書き。
+//         → 問題パック（js/pack-sync.js。フェーズD）：墓標で消えたパックを消す・新しい版を受け取る・この端末にしかない版を送る・いらないファイルを消す
+//         → ⑥自分のファイル（記録と、持っているパックの一覧）を、合体したあとの端末の中身で上書き。
 // 読めないファイル（壊れている・新しすぎる版）は飛ばして、ほかのファイルで続ける。自分のファイルは壊さない
 import {
   pickDeviceFiles, parseSyncFile, planSync, applySyncPlan, buildSyncFile, syncDevices, syncFileName,
   loadSyncState, saveSyncState, ensureDeviceId, localSyncSettings, SYNCED_SETTINGS,
 } from './sync.js';
 import { DriveError } from './drive.js';
+import { planPackSync, localPackList, parsePackFile, adoptPack, removeLocalPack, packFileText, packFileName } from './pack-sync.js';
 
 /** 前回の結果の文（設定・今日タブに出す）。error が true なら目立たせる */
 export const RESULT_TEXT = Object.freeze({
   ok: { text: '同期しました', error: false },
   partial: { text: '一部の端末のファイルを読めませんでした（ほかの端末とは同期しました）', error: true },
+  pack: { text: '一部の問題パックのファイルを読めませんでした（記録は同期しました）。次の機会にやり直します', error: true },
   newer: { text: 'ほかの端末が新しい版のアプリで書いています。このアプリを新しくしてください（ほかの端末とは同期しました）', error: true },
   offline: { text: '通信できませんでした。電波のある所で、次の機会に同期します', error: false },
   login: { text: 'ログインが切れました。「ログイン」を押してください', error: true },
@@ -49,7 +52,8 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
   const selfId = state.deviceId;
   try {
     // ① 一覧
-    const { files, extras } = pickDeviceFiles(await drive.list());
+    const listed0 = await drive.list();
+    const { files, extras } = pickDeviceFiles(listed0);
     const mine = files.find((f) => f.deviceId === selfId) ?? null;
 
     // ② ほかの端末のファイルを読む（読めないものは飛ばす）
@@ -79,12 +83,50 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     const nextSettings = Object.keys(patch).length ? setSettings(patch) : settings;
     state = saveSyncState({ tombstones: plan.tombstones, settingsUpdatedAt: { ...state.settingsUpdatedAt, ...plan.settings.updatedAt } }, storage);
 
+    // 問題パック：墓標で消えたものを消す → 新しい版を受け取る → この端末の版を送る（ドライブにないときだけ）→ いらないファイルを消す
+    const packPlan = planPackSync({ local: await localPackList(db), remotes, files: listed0, tombstones: plan.tombstones, now: now() });
+    const packs = { received: 0, removed: 0, sent: 0, bad: [] };
+    for (const id of packPlan.removeLocal) {
+      await removeLocalPack(db, id);
+      packs.removed += 1;
+    }
+    for (const d of packPlan.download) {
+      let text2;
+      try {
+        text2 = await drive.read(d.fileId);
+      } catch (e) {
+        if (e instanceof DriveError && e.kind === 'notfound') continue; // 一覧のあとで消えた（次の機会に）
+        throw e;
+      }
+      const r = parsePackFile(text2, d);
+      if (!r.ok) {
+        packs.bad.push({ packId: d.packId, reason: r.reason });
+        continue;
+      }
+      await adoptPack(db, r);
+      packs.received += 1;
+    }
+    for (const u of packPlan.upload) {
+      const body = await packFileText(db, u.packId);
+      if (!body) continue;
+      await drive.create(packFileName(u.packId, u.hash), body);
+      packs.sent += 1;
+    }
+    for (const id of packPlan.removeFiles) {
+      try {
+        await drive.remove(id);
+      } catch {
+        /* 次回 */
+      }
+    }
+
     // ⑥ 自分のファイルを上書き（合体したあとの DB の中身で。この間に解いた記録も入る）
     const at = now();
     const [attempts2, runs2] = await Promise.all([db.getAll('attempts'), db.getAll('runs')]);
     const file = buildSyncFile({
       deviceId: selfId, deviceName: state.deviceName, appVersion, now: at,
       attempts: attempts2, runs: runs2, settings: localSyncSettings(nextSettings, state), tombstones: state.tombstones,
+      packs: await localPackList(db),
     });
     const text = JSON.stringify(file);
     let wrote = false;
@@ -114,16 +156,20 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     );
     const unreadable = new Set(skipped.map((s) => s.deviceId));
     const devices = listed.filter((d) => !d.self).map((d) => ({ deviceId: d.deviceId, name: d.name, lastSyncAt: d.lastSyncAt, unreadable: unreadable.has(d.deviceId) }));
-    const code = skipped.some((s) => s.reason === 'newer') ? 'newer' : skipped.length ? 'partial' : 'ok';
+    const code = skipped.some((s) => s.reason === 'newer') || packs.bad.some((b) => b.reason === 'newer') ? 'newer' : skipped.length ? 'partial' : packs.bad.length ? 'pack' : 'ok';
     saveSyncState(
       {
         lastSyncAt: at,
         devices,
-        lastResult: { at, code, added: plan.summary.addedAttempts, removed: plan.summary.removedAttempts, files: plan.summary.files, skipped: skipped.length },
+        lastResult: {
+          at, code, added: plan.summary.addedAttempts, removed: plan.summary.removedAttempts, files: plan.summary.files, skipped: skipped.length,
+          packsIn: packs.received, packsGone: packs.removed,
+        },
       },
       storage,
     );
-    return { code, changed: plan.changed, settingsChanged: Object.keys(patch).length > 0, summary: plan.summary, skipped };
+    const packsChanged = packs.received > 0 || packs.removed > 0;
+    return { code, changed: plan.changed || packsChanged, packsChanged, settingsChanged: Object.keys(patch).length > 0, summary: plan.summary, packs, skipped };
   } catch (e) {
     const code = failureCode(e);
     saveSyncState({ lastResult: { at: now(), code } }, storage);
@@ -156,7 +202,7 @@ export function createSyncer({ run, now = () => Date.now(), minGapMs = 30 * 1000
         lastStart = now();
         r = await run(why);
         // 走っている間に頼まれた分（解き終わった記録など）を、続けて1回送る。失敗したときは次の機会に回す
-        if (!again || (r.code !== 'ok' && r.code !== 'partial' && r.code !== 'newer')) break;
+        if (!again || !['ok', 'partial', 'newer', 'pack'].includes(r.code)) break;
         why = 'again';
       }
       return r;

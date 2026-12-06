@@ -267,13 +267,61 @@ function sameQuestion(a, b) {
 export async function importPack(db, raw, { now = Date.now() } = {}) {
   const v = validatePack(raw);
   if (!v.ok) return v;
-  const existing = await db.getAllByIndex('questions', 'packId', v.pack.id);
-  const plan = planPackImport(v.pack, existing, { now });
+  const summary = await writePack(db, v.pack, { now, hash: packHash(v.pack) });
+  return { ok: true, packId: v.pack.id, title: v.pack.title, warnings: v.warnings, ...summary };
+}
+
+/**
+ * 検証済みのパックを保存する（importPack と、同期で受け取ったパック＝js/pack-sync.js が使う）。
+ * now は「取り込んだ時刻」（同期で受け取ったときは、元の端末で取り込んだ時刻）。hash は中身のハッシュ（packHash）
+ */
+export async function writePack(db, pack, { now = Date.now(), hash } = {}) {
+  const existing = await db.getAllByIndex('questions', 'packId', pack.id);
+  const plan = planPackImport(pack, existing, { now });
+  if (hash) plan.pack.hash = hash;
   await db.write(['packs', 'questions'], (tx) => {
     tx.put('packs', plan.pack);
     for (const q of plan.questions) tx.put('questions', q);
   });
-  return { ok: true, packId: v.pack.id, title: v.pack.title, warnings: v.warnings, ...plan.summary };
+  return plan.summary;
+}
+
+/**
+ * パックの中身のハッシュ（16進16文字。同期で「中身が変わったか」を見分ける。暗号用ではない）。
+ * validatePack が返した「きれいな」パックに使う（同じ中身なら、どの端末でも同じ値）
+ */
+export function packHash(pack) {
+  const s = JSON.stringify(pack);
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * 保存してあるパック（packs の1件と、その問題）から、パックの JSON を組み立て直す（同期でほかの端末へ送るため）。
+ * パックから消えた問題（removed）は入れない。validatePack に通すと、取り込んだときと同じ「きれいな」パックになる
+ */
+export function packFromRecords(packRec, questions) {
+  const bySet = new Map(packRec.sets.map((s) => [s.name, []]));
+  for (const q of [...questions].filter((x) => !x.removed).sort((a, b) => a.order - b.order)) bySet.get(q.setName)?.push(q);
+  return {
+    format: PACK_FORMAT,
+    id: packRec.id,
+    title: packRec.title,
+    version: packRec.version,
+    exam: packRec.exam,
+    sets: packRec.sets.map((s) => ({
+      name: s.name,
+      qs: bySet.get(s.name).map(({ qid, packId, setName, no, order, removed, ...body }) => ({ id: qid, ...body })),
+    })),
+  };
 }
 
 /**

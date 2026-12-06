@@ -49,6 +49,8 @@ function resultText(r) {
   if (r.code !== 'ok') return base;
   if (!r.files) return '同期しました（ほかの端末はまだありません）';
   const parts = [r.added ? `ほかの端末から ${num(r.added)}件の記録を入れました` : 'ほかの端末から入れる記録はありませんでした'];
+  if (r.packsIn) parts.push(`問題パック ${num(r.packsIn)}個を受け取りました`);
+  if (r.packsGone) parts.push(`ほかの端末で削除した問題パック ${num(r.packsGone)}個を消しました`);
   if (r.removed) parts.push(`削除したパックの記録 ${num(r.removed)}件を消しました`);
   return `同期しました（${parts.join('。')}）`;
 }
@@ -144,7 +146,7 @@ export function createSettingsView(ctx) {
           <h2 class="set-title">${icon('info')}このアプリについて</h2>
           <ul class="set-list">
             <li>解いた記録・問題は、<strong>この端末の中だけ</strong>に保存します。外部には送りません。</li>
-            <li>例外：「同期」をオンにしたときだけ、解いた記録を<strong>あなたの Google ドライブのアプリ専用の場所</strong>に送ります。それ以外（ほかのサーバー・解析・広告）には送りません。</li>
+            <li>例外：「同期」をオンにしたときだけ、解いた記録と問題パックを<strong>あなたの Google ドライブのアプリ専用の場所</strong>に送ります。それ以外（ほかのサーバー・解析・広告）には送りません。</li>
             <li>消えると困るので、ときどき「バックアップ」で書き出しておくと安心です。</li>
           </ul>
         </section>
@@ -160,10 +162,10 @@ export function createSettingsView(ctx) {
       return `
         <section class="set-sec" id="sync-sec">
           ${head}
-          <p class="set-text">解いた記録を、PC とスマホなどの間で合わせます。オンにすると、記録を<strong>あなたの Google ドライブのアプリ専用の場所</strong>（ドライブのふつうのファイルからは見えない場所）に置きます。ほかには送りません。</p>
+          <p class="set-text">解いた記録と問題パックを、PC とスマホなどの間で合わせます。オンにすると、それらを<strong>あなたの Google ドライブのアプリ専用の場所</strong>（ドライブのふつうのファイルからは見えない場所）に置きます。ほかには送りません。</p>
           <ul class="set-list">
-            <li>合わせるもの：解いた記録・模試と練習の回・1日の目標・1日の区切り</li>
-            <li>問題パックは合わせません。それぞれの端末で取り込んでください</li>
+            <li>合わせるもの：解いた記録・模試と練習の回・1日の目標・1日の区切り・問題パック</li>
+            <li>問題パックは、1台で取り込めば、ほかの端末にも入ります（同じパックは新しい版に。送るのは中身が変わったときだけ）</li>
             <li>はじめて同期すると、両方の端末の記録が合わさります（どちらも消えません）</li>
           </ul>
           <button type="button" class="btn btn-primary btn-block mt-12" data-action="sync-enable" data-sync-self ${busy ? 'aria-disabled="true"' : ''}>${icon('sync')}Google でログインしてオンにする</button>
@@ -205,7 +207,7 @@ export function createSettingsView(ctx) {
         </div>
         <h3 class="set-sub">同期している端末</h3>
         <ul class="device-rows">${deviceRows}</ul>
-        <p class="hint">問題パックは同期しません。ほかの端末で解いた問題は、同じパックを取り込むと使えます。</p>
+        <p class="hint">問題パックも同期します。1台で取り込む・更新する・削除すると、ほかの端末にも次の同期で反映されます（同じパックは版の新しい方になります）。</p>
         <button type="button" class="btn btn-danger btn-block mt-12" data-action="sync-disable">同期をオフにする</button>
       </section>`;
   }
@@ -282,7 +284,7 @@ export function createSettingsView(ctx) {
     ctx.render();
     try {
       const r = await p;
-      if (r && (r.code === 'ok' || r.code === 'partial' || r.code === 'newer')) toast(r.changed ? '同期しました（記録が増えました）' : '同期しました');
+      if (r && ['ok', 'partial', 'newer', 'pack'].includes(r.code)) toast(r.packsChanged ? '同期しました（問題パックが変わりました）' : r.changed ? '同期しました（記録が増えました）' : '同期しました');
     } catch (e) {
       await syncFailed(e, login ? 'ログインできませんでした' : '同期できませんでした');
     } finally {
@@ -522,14 +524,14 @@ export function createSettingsView(ctx) {
           <li><span>解いた記録</span><b>${num(f.attemptKeys.length)}件</b></li>
         </ul>
         <p class="hint">間隔反復の予定も消えます。元に戻せません（パックは、元のファイルから取り込み直せます。解いた記録は戻りません）。</p>
-        ${ctx.sync.view() ? '<p class="hint">同期がオンなので、ほかの端末にある、このパックの記録も次の同期で消えます（ほかの端末のパックそのものは残ります）。</p>' : ''}`,
+        ${ctx.sync.view() ? '<p class="hint">同期がオンなので、ほかの端末からも、このパックとその記録が次の同期で消えます。</p>' : ''}`,
       okLabel: '削除する',
       danger: true,
     });
     if (!yes) return;
     try {
       const r = await deletePack(ctx.db, id, { tombstone: true });
-      ctx.sync.packDeleted(r.tombstone); // 同期がオンなら墓標を残して、ほかの端末でも記録を消す（オフなら何もしない）
+      ctx.sync.packDeleted(r.tombstone); // 同期がオンなら墓標を残して、ほかの端末でもパックと記録を消す（オフなら何もしない）
       toast(`「${pack.title}」を削除しました`);
     } catch (e) {
       console.error(e);

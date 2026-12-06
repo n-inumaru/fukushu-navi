@@ -15,6 +15,7 @@
 import { cleanAttempt } from './backup.js';
 import { DEFAULT_DAY_START_HOUR, normalizeDayStartHour } from './dates.js';
 import { replay } from './srs.js';
+import { cleanPackList } from './pack-sync.js';
 
 export const SYNC_FORMAT = 'study-navi-sync';
 export const SYNC_VERSION = 1;
@@ -174,9 +175,10 @@ export function mergeSettings(local, remotes = []) {
  * 自分のファイルの中身を作る（いまの端末の記録の全部。attempts の連番 id は入れない。srs は入れない）
  * @param {{ deviceId: string, deviceName?: string, appVersion?: string, now?: number,
  *   attempts: object[], runs: object[], settings: object, tombstones?: object[] }} p
- *   settings は { dailyGoal, dayStartHour, updatedAt: { dailyGoal, dayStartHour } }
+ *   settings は { dailyGoal, dayStartHour, updatedAt: { dailyGoal, dayStartHour } }。
+ *   packs は、この端末が持っている問題パックの一覧 [{ packId, version, at, hash }]（パックの同期＝js/pack-sync.js。フェーズD）
  */
-export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [] }) {
+export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [], packs = [] }) {
   if (!isDeviceId(deviceId)) throw new RangeError(`端末ID が正しくありません: ${deviceId}`);
   return {
     format: SYNC_FORMAT,
@@ -187,6 +189,7 @@ export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now 
     updatedAt: now,
     settings: cleanSyncSettings(settings),
     tombstones: mergeTombstones(tombstones),
+    packs: cleanPackList(packs),
     attempts: attempts.map(({ id, ...rest }) => rest),
     runs,
   };
@@ -243,6 +246,7 @@ export function parseSyncFile(text) {
       updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : null,
       settings: cleanSyncSettings(raw.settings),
       tombstones,
+      packs: cleanPackList(raw.packs),
       attempts,
       runs,
     },
@@ -362,7 +366,7 @@ export async function applySyncPlan(db, plan) {
 // トークンは入れない（メモリだけ）。バックアップには入れない（端末ごとのもの）
 
 /** 前回の結果の種類（js/sync-run.js の RESULT_TEXT と合わせる） */
-export const RESULT_CODES = Object.freeze(['ok', 'partial', 'newer', 'offline', 'login', 'denied', 'popup', 'error', 'save']);
+export const RESULT_CODES = Object.freeze(['ok', 'partial', 'pack', 'newer', 'offline', 'login', 'denied', 'popup', 'error', 'save']);
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
 const MAX_DEVICES = 50;
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
@@ -374,7 +378,7 @@ export const DEFAULT_SYNC_STATE = Object.freeze({
 
 function cleanResult(r) {
   if (!isObj(r) || !RESULT_CODES.includes(r.code) || !Number.isFinite(r.at)) return null;
-  return { at: r.at, code: r.code, added: count(r.added), removed: count(r.removed), files: count(r.files), skipped: count(r.skipped) };
+  return { at: r.at, code: r.code, added: count(r.added), removed: count(r.removed), files: count(r.files), skipped: count(r.skipped), packsIn: count(r.packsIn), packsGone: count(r.packsGone) };
 }
 
 function cleanDevices(list) {

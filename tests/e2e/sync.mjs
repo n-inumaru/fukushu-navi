@@ -4,7 +4,7 @@
 // 2つの「端末」＝別々のブラウザーの保存場所（context）で解いた記録が、同期で合体することを確かめる。アカウントは架空（test@example.com）
 // 実行：npm run e2e（e2e.mjs のあとに続けて動く）。単体では node tests/e2e/sync.mjs
 import { chromium } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
@@ -192,6 +192,7 @@ await importSample(A);
 await solve(A, 3);
 await openSettings(A);
 ok((await text(A, '#sync-sec')).includes('Google でログインしてオンにする'), '設定に「同期」の節（オフ）');
+ok((await text(A, '#sync-sec')).includes('問題パック'), '同期の説明に、問題パックも合わせること');
 ok((await idb(A, 'attempts')).length === 3, 'A で3問解いた');
 ok(A.net.length === 0, `外部への通信 0件${A.net.length ? `（${A.net.join(', ')}）` : ''}`);
 ok((await A.p.evaluate(() => typeof window.google)) === 'undefined', 'Google のスクリプトを読み込んでいない');
@@ -355,6 +356,44 @@ ok((await text(C, '#modal')).includes('窓を開けませんでした'), '窓が
 await answer(C, true);
 await C.c.close();
 
+step('問題パックの同期：端末D は、パックを取り込まずに同期をオンにするだけで、パックと記録が入る');
+const D = await newDevice('D', '2026-12-06T22:10:00+09:00');
+await D.p.evaluate(() => localStorage.setItem('e2e:gsi-prefix', 'd'));
+const packPosts0 = fake.calls.filter((c) => c.method === 'POST').length;
+await enableSync(D, 'タブレット', { pick: true });
+await D.p.waitForFunction(() => document.querySelector('#modal .modal-title')?.innerText === '同期をオンにしました');
+ok((await text(D, '#modal')).includes('問題パック 1個を受け取りました'), 'D：「問題パック 1個を受け取りました」');
+await answer(D, true);
+ok((await idb(D, 'questions')).length === 10 && (await idb(D, 'packs'))[0]?.id === 'sample', 'D にサンプルのパックが入った');
+ok((await idb(D, 'attempts')).length === 7, 'D に A・B の記録（7件）も入った');
+await D.p.waitForSelector('.pack-rows');
+ok((await text(D, '.pack-rows')).includes('サンプル'), '設定のパックの一覧に出る');
+ok(fake.calls.filter((c) => c.method === 'POST').length === packPosts0 + 1, 'D が作ったのは自分の記録のファイルだけ（同じパックは送らない）');
+const packNames = () => [...fake.files.values()].filter((f) => f.name.startsWith('pack-')).map((f) => f.name);
+ok(packNames().length === 1, `ドライブのパックのファイルは1つ（${packNames().join(', ')}）`);
+await solve(D, 1);
+ok((await idb(D, 'attempts')).length === 8, 'D で受け取ったパックを解ける');
+await shot(D, 'settings-pack-received');
+
+step('問題パックの更新：A で新しい版を取り込むと、D も新しい版になる（古い版のファイルは消す）');
+const v2 = JSON.parse(readFileSync(SAMPLE, 'utf8'));
+v2.version = '2026-12-10';
+v2.sets[0].qs[0].q += '（改訂）';
+await A.p.clock.setFixedTime(new Date('2026-12-06T22:20:00+09:00'));
+await A.p.click('[data-tab="settings"]');
+await A.p.setInputFiles('#pack-file', { name: 'sample-v2.pack.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(v2)) });
+await modalOpen(A);
+ok((await text(A, '#modal')).includes('ほかの端末にも次の同期でこのパックが入ります'), '取り込みの結果に、同期で入ることを出す');
+await answer(A, true);
+await until(() => packNames().length === 1 && fake.json(packNames()[0]).pack.version === '2026-12-10', 'A が新しい版を送り、古い版のファイルを消す（取り込みのあとの同期）', 10000);
+await openSettings(D);
+await syncNow(D);
+ok((await idb(D, 'packs'))[0].version === '2026-12-10', 'D のパックも新しい版に');
+ok((await idb(D, 'questions')).find((q) => q.qid === 'sample:1-001').q.endsWith('（改訂）'), '問題の中身も新しい');
+ok((await idb(D, 'attempts')).length === 8, 'D の記録はそのまま');
+ok((await text(D, '.pack-rows')).includes('版 2026-12-10'), '設定のパックの一覧の版も新しい');
+await D.c.close();
+
 step('バックアップの読み込み：同期がオンなら、確認ダイアログに同期との関係を出す');
 await B.p.click('[data-tab="settings"]');
 const backup = { format: 'study-navi-backup', version: 1, appVersion: '0.8.0', exportedAt: Date.parse('2026-12-01T12:00:00Z'), settings: { dailyGoal: 20, dayStartHour: 4 }, packs: [], attempts: [], srs: [], runs: [] };
@@ -369,13 +408,14 @@ await A.p.clock.setFixedTime(new Date('2026-12-06T23:00:00+09:00')); // 削除�
 await openSettings(A);
 await A.p.click('[data-action="delete-pack"][data-id="sample"]');
 await modalOpen(A);
-ok((await text(A, '#modal')).includes('ほかの端末にある、このパックの記録も'), '削除の確認に、同期で消えることを出す');
+ok((await text(A, '#modal')).includes('ほかの端末からも、このパックとその記録が'), '削除の確認に、同期でほかの端末からも消えることを出す');
 await answer(A, true);
 await until(async () => (await fileOf(A)).tombstones.some((t) => t.packId === 'sample'), 'A のファイルに墓標が入る（削除のあとの同期）');
 await openSettings(B);
 await syncNow(B);
 ok((await idb(B, 'attempts')).filter((a) => a.qid.startsWith('sample:')).length === 0, 'B のサンプルの記録も消えた（生き返らない）');
-ok((await idb(B, 'questions')).length === 10, 'B のパックそのものは残る');
+ok((await idb(B, 'questions')).length === 0 && (await idb(B, 'packs')).length === 0, 'B のパックも消えた');
+ok(packNames().length === 0, 'ドライブのパックのファイルも消えた');
 
 step('同期をオフにする：ヒントを消す。開き直すと、外部への通信が1つもない');
 await openSettings(A);

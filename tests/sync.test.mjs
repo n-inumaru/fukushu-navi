@@ -428,7 +428,7 @@ test('同期の状態（localStorage）：おかしな値は初期値。設定�
   }));
   const h = loadSyncState(st);
   assert.equal(h.accountHint, 'test@example.com');
-  assert.deepEqual(h.lastResult, { at: 5, code: 'ok', added: 3, removed: 0, files: 0, skipped: 0 });
+  assert.deepEqual(h.lastResult, { at: 5, code: 'ok', added: 3, removed: 0, files: 0, skipped: 0, packsIn: 0, packsGone: 0 });
   assert.deepEqual(h.devices, [{ deviceId: ID_B, name: 'スマホ', lastSyncAt: 9, unreadable: false }]);
   st.setItem(SYNC_STATE_KEY, JSON.stringify({ accountHint: 'not an email', lastResult: { at: 5, code: 'weird' } }));
   assert.equal(loadSyncState(st).accountHint, null);
@@ -488,7 +488,7 @@ test('IndexedDB の2台で：解いた記録が合体し、同じ srs になる�
   assert.equal(pb.summary.removedAttempts, 3);
   assert.equal(await dbs[ID_B].count('attempts'), 0);
   assert.equal(await dbs[ID_B].count('srs'), 0);
-  assert.equal(await dbs[ID_B].count('questions'), 10, 'パックは同期しない（B の問題は残る）');
+  assert.equal(await dbs[ID_B].count('questions'), 10, '合体の計画（planSync）は問題を消さない（パックはパックの同期＝pack-sync.test.mjs）');
   await syncDb(ID_A);
   assert.equal(await dbs[ID_A].count('attempts'), 0, '生き返らない');
   for (const db of Object.values(dbs)) db.close();
