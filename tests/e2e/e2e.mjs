@@ -928,6 +928,19 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await mp.waitForSelector('.rv-item[open] .explain');
   ok((await mp.locator('.rv-item[open] .choice.is-right').count()) >= 1, '開くと、正解の印つきの選択肢と解説');
   await shot('mock-result-explain', true, mp);
+  await mp.click('[data-action="mock-filter"][data-v="all"]');
+  await mp.waitForFunction(() => document.querySelectorAll('.rv-item').length === 10);
+  // サンプルにはコードつきの問題がないので、1問目の解説に長いコードを足してから全部開く
+  // （以前は、開くと長いコードの幅に合わせて解説の枠が広がり、画面が横にはみ出していた）
+  await mp.evaluate(() => {
+    const pre = document.createElement('pre');
+    pre.className = 'q-code';
+    pre.innerHTML = `<code>${'const el = document.querySelector("#box"); el.classList.toggle("a"); '.repeat(3)}</code>`;
+    document.querySelector('.rv-item .rv-body').append(pre);
+    document.querySelectorAll('.rv-item').forEach((d) => (d.open = true));
+  });
+  ok((await mp.locator('.rv-item[open]').count()) === 10, '解説を全部開く（長いコードを含む）');
+  await noSideScroll('模試の結果（解説を全部開いたとき）', mp);
   const mAtt = await idb('attempts', mp);
   const runId = mAtt[0]?.runId;
   ok(mAtt.length === 10 && mAtt.every((a) => a.mode === 'mock' && a.runId === runId && runId.startsWith('mock:')), '記録10件（答えなかった問題も）・mode=mock・同じ回');

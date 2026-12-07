@@ -16,7 +16,7 @@ import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 import { createSyncControl } from './sync-control.js';
 
-export const APP_VERSION = '0.9.1'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.9.2'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };

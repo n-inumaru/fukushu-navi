@@ -1874,6 +1874,7 @@ body.in-quiz .toast {
 
 .rv-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* 中の長いコードで列が広がらないように（広い分は .q-code の中で横スクロール） */
   gap: 8px;
   margin-top: 12px;
 }
