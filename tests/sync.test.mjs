@@ -428,7 +428,7 @@ test('同期の状態（localStorage）：おかしな値は初期値。設定�
   }));
   const h = loadSyncState(st);
   assert.equal(h.accountHint, 'test@example.com');
-  assert.deepEqual(h.lastResult, { at: 5, code: 'ok', added: 3, removed: 0, files: 0, skipped: 0, packsIn: 0, packsGone: 0 });
+  assert.deepEqual(h.lastResult, { at: 5, code: 'ok', added: 3, removed: 0, files: 0, skipped: 0, packsIn: 0, packsGone: 0, mocksIn: 0 });
   assert.deepEqual(h.devices, [{ deviceId: ID_B, name: 'スマホ', lastSyncAt: 9, unreadable: false }]);
   st.setItem(SYNC_STATE_KEY, JSON.stringify({ accountHint: 'not an email', lastResult: { at: 5, code: 'weird' } }));
   assert.equal(loadSyncState(st).accountHint, null);

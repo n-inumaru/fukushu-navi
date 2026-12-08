@@ -51,6 +51,7 @@ function resultText(r) {
   const parts = [r.added ? `ほかの端末から ${num(r.added)}件の記録を入れました` : 'ほかの端末から入れる記録はありませんでした'];
   if (r.packsIn) parts.push(`問題パック ${num(r.packsIn)}個を受け取りました`);
   if (r.packsGone) parts.push(`ほかの端末で削除した問題パック ${num(r.packsGone)}個を消しました`);
+  if (r.mocksIn) parts.push(`模試の途中保存 ${num(r.mocksIn)}個がほかの端末の続きになりました`);
   if (r.removed) parts.push(`削除したパックの記録 ${num(r.removed)}件を消しました`);
   return `同期しました（${parts.join('。')}）`;
 }
@@ -164,7 +165,7 @@ export function createSettingsView(ctx) {
           ${head}
           <p class="set-text">解いた記録と問題パックを、PC とスマホなどの間で合わせます。オンにすると、それらを<strong>あなたの Google ドライブのアプリ専用の場所</strong>（ドライブのふつうのファイルからは見えない場所）に置きます。ほかには送りません。</p>
           <ul class="set-list">
-            <li>合わせるもの：解いた記録・模試と練習の回・1日の目標・1日の区切り・問題パック</li>
+            <li>合わせるもの：解いた記録・模試と練習の回・1日の目標・1日の区切り・問題パック・中断した模試（ほかの端末の「続きから」で続けられます。最後に解いた方になります）</li>
             <li>問題パックは、1台で取り込めば、ほかの端末にも入ります（同じパックは新しい版に。送るのは中身が変わったときだけ）</li>
             <li>はじめて同期すると、両方の端末の記録が合わさります（どちらも消えません）</li>
           </ul>

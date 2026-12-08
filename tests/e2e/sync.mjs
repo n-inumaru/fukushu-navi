@@ -394,6 +394,117 @@ ok((await idb(D, 'attempts')).length === 8, 'D の記録はそのまま');
 ok((await text(D, '.pack-rows')).includes('版 2026-12-10'), '設定のパックの一覧の版も新しい');
 await D.c.close();
 
+// ---------------------------------------------------------------
+// 模試の途中保存の同期（設計書 22）
+const flat = async (dev, sel) => (await text(dev, sel)).replace(/\s/g, '');
+const mockStore = (dev) => dev.p.evaluate(() => Object.values(JSON.parse(localStorage.getItem('study-navi:mock') || '{}')));
+const fileMocks = async (dev) => (await fileOf(dev)).mocks?.progress ?? [];
+async function openMockSet(dev) {
+  await dev.p.click('[data-tab="mock"]');
+  await dev.p.waitForSelector('.row-btn[data-action="open-set"], [data-action="mock-start"]');
+  if (!(await dev.p.locator('[data-action="mock-start"]').count())) await dev.p.click('.row-btn[data-action="open-set"][data-pack="sample"][data-set="サンプル1"]');
+  await dev.p.waitForSelector('[data-action="mock-start"]');
+}
+async function mockNext(dev) {
+  const before = await flat(dev, '.mock-qno');
+  await dev.p.click('[data-action="mock-next"]');
+  await dev.p.waitForFunction((b) => document.querySelector('.mock-qno')?.innerText.replace(/\s/g, '') !== b, before);
+}
+/** 画面に戻ったとき（visibilitychange）の同期を起こす。時計を進めて、間引き（30秒）に当たらないようにする */
+async function comeBack(dev, iso) {
+  await dev.p.clock.setFixedTime(new Date(iso));
+  const hits = dev.hits;
+  await dev.p.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await until(async () => dev.hits > hits && Date.now() - dev.lastHitAt > 600, `${dev.label}：画面に戻ったときの同期が終わる`);
+}
+
+step('模試の途中保存：B は先に模試のセットを開いておく（トークンは 21:30 に取ったものが有効なので、タップでは同期しない）');
+await B.p.clock.setFixedTime(new Date('2026-12-06T22:25:00+09:00'));
+const hitsB0 = B.hits;
+await openMockSet(B);
+ok((await B.p.locator('.mock-resume').count()) === 0, 'B：まだ途中保存はない（「始める」）');
+
+step('模試の途中保存：A で2問答えて中断 → 同期でドライブに載る');
+await A.p.clock.setFixedTime(new Date('2026-12-06T22:30:00+09:00'));
+await openMockSet(A);
+await A.p.click('[data-action="mock-start"]');
+await A.p.waitForSelector('.mock-exam');
+await A.p.locator('.mock-exam [data-action="pick"]').first().click();
+await mockNext(A);
+await A.p.locator('.mock-exam [data-action="pick"]').first().click();
+await mockNext(A);
+ok((await flat(A, '.mock-list-btn')).includes('回答済み2／10'), 'A：回答済み 2／10');
+await A.p.click('[data-action="mock-exit"]');
+await A.p.waitForSelector('.mock-resume');
+const runA = (await mockStore(A))[0].runId;
+await until(async () => (await fileMocks(A)).some((p) => p.runId === runA && Object.keys(p.answers).length === 2), 'A：中断のあとの同期で、途中保存が A のファイルに入る');
+
+step('B（スマホ）：開いたままの「始める」を押すと、同期を待って、A の続きから解ける');
+await B.p.clock.setFixedTime(new Date('2026-12-06T22:28:00+09:00')); // 前の同期（21:30）から30秒より後。トークンはまだ有効
+ok(B.hits === hitsB0 && (await B.p.locator('.mock-resume').count()) === 0, 'B：画面はまだ「始める」のまま（同期していない）');
+await B.p.click('[data-action="mock-start"]');
+await B.p.waitForSelector('.mock-exam');
+ok((await text(B, '#toast')).includes('ほかの端末の途中保存を確かめています'), 'B：「ほかの端末の途中保存を確かめています…」');
+ok((await mockStore(B))[0]?.runId === runA, 'B：A と同じ回');
+ok((await flat(B, '.mock-qno')) === 'Q3／10', 'B：A で止めた問題（Q3）から');
+ok((await flat(B, '.mock-list-btn')).includes('回答済み2／10'), 'B：A で答えた2問が入っている');
+await shot(B, 'mock-resumed-from-A', false);
+await B.p.click('[data-action="mock-flag"]');
+await mockNext(B);
+await B.p.locator('.mock-exam [data-action="pick"]').first().click();
+ok((await flat(B, '.mock-list-btn')).includes('回答済み3／10・見直し1'), 'B：続きを解いた（回答済み 3・見直し 1）');
+await B.p.click('[data-action="mock-exit"]');
+await B.p.waitForSelector('.mock-resume');
+await until(async () => (await fileMocks(B)).some((p) => p.runId === runA && Object.keys(p.answers).length === 3), 'B：中断のあとの同期で、B のファイルに入る');
+
+step('A：いま同期 → 模試タブの「途中」が B の続きになる');
+await openSettings(A);
+await syncNow(A);
+await A.p.click('[data-tab="mock"]');
+await A.p.waitForSelector('.mock-resume');
+ok((await flat(A, '.mock-resume')).includes('回答済み3／10問・見直し1問'), 'A：セットの画面に B の続き（回答済み 3・見直し 1）');
+
+step('A で開いている間に、B で解き進める → A に戻ると、B の続きに置き換わる');
+await A.p.click('[data-action="mock-start"]');
+await A.p.waitForSelector('.mock-exam');
+ok((await flat(A, '.mock-qno')) === 'Q4／10', 'A：B で止めた問題（Q4）から');
+await B.p.clock.setFixedTime(new Date('2026-12-06T22:50:00+09:00'));
+await B.p.click('[data-action="mock-start"]');
+await B.p.waitForSelector('.mock-exam');
+await mockNext(B);
+await B.p.locator('.mock-exam [data-action="pick"]').first().click();
+await B.p.click('[data-action="mock-exit"]');
+await B.p.waitForSelector('.mock-resume');
+await until(async () => (await fileMocks(B)).some((p) => Object.keys(p.answers).length === 4), 'B：4問目を答えて中断 → B のファイルに入る');
+await comeBack(A, '2026-12-06T22:55:00+09:00');
+await until(async () => (await flat(A, '.mock-list-btn')).includes('回答済み4／10'), 'A：開いていた模試が B の続き（回答済み 4）に置き換わる');
+ok((await text(A, '#toast')).includes('ほかの端末で解いた続きを読み込みました'), 'A：「ほかの端末で解いた続きを読み込みました」');
+ok((await flat(A, '.mock-qno')) === 'Q5／10', 'A：B で止めた問題（Q5）');
+await shot(A, 'mock-replaced-by-B', false);
+
+step('B で採点 → A で開いていた模試は閉じて、A の途中保存も消える');
+await B.p.clock.setFixedTime(new Date('2026-12-06T23:00:00+09:00'));
+await B.p.click('[data-action="mock-start"]');
+await B.p.waitForSelector('.mock-exam');
+await B.p.click('[data-action="mock-palette"]');
+await B.p.click('#sheet [data-action="mock-finish"]');
+await answer(B, true);
+await B.p.waitForSelector('.mock-result');
+await until(async () => (await fileOf(B)).runs.some((r) => r.runId === runA) && (await fileMocks(B)).length === 0, 'B：採点のあとの同期で、回が載り、途中保存が消える');
+await comeBack(A, '2026-12-06T23:05:00+09:00');
+await until(async () => !(await A.p.evaluate(() => document.body.classList.contains('in-quiz'))), 'A：開いていた模試が閉じる');
+ok((await text(A, '#toast')).includes('採点（またはやり直し）したので、閉じました'), 'A：「ほかの端末でこの模試を採点（またはやり直し）したので、閉じました」');
+ok((await mockStore(A)).length === 0, 'A：途中保存は消えた（閉じるときに書き戻さない）');
+ok((await idb(A, 'runs')).some((r) => r.runId === runA), 'A：B で採点した回が入っている（結果の履歴）');
+await A.p.waitForSelector('[data-action="mock-start"]');
+ok((await A.p.locator('.mock-resume').count()) === 0, 'A：セットの画面は「始める」に戻る');
+ok((await fileMocks(A)).length === 0, 'A のファイルにも途中保存はない（B に戻らない）');
+await B.p.click('.quiz-bar [data-action="mock-exit"]');
+await B.p.waitForSelector('[data-action="mock-start"]');
+
 step('バックアップの読み込み：同期がオンなら、確認ダイアログに同期との関係を出す');
 await B.p.click('[data-tab="settings"]');
 const backup = { format: 'study-navi-backup', version: 1, appVersion: '0.8.0', exportedAt: Date.parse('2026-12-01T12:00:00Z'), settings: { dailyGoal: 20, dayStartHour: 4 }, packs: [], attempts: [], srs: [], runs: [] };
@@ -404,7 +515,7 @@ await shot(B, 'backup-confirm-sync', false);
 await answer(B, false);
 
 step('パックの削除は、同期でほかの端末にも効く（墓標）');
-await A.p.clock.setFixedTime(new Date('2026-12-06T23:00:00+09:00')); // 削除は、B が解いた（21:30）よりあと
+await A.p.clock.setFixedTime(new Date('2026-12-06T23:30:00+09:00')); // 削除は、B が解いた（21:30。模試の採点は 23:00）よりあと
 await openSettings(A);
 await A.p.click('[data-action="delete-pack"][data-id="sample"]');
 await modalOpen(A);

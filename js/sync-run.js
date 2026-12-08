@@ -2,7 +2,8 @@
 //
 // 同期1回：①ドライブの一覧 → ②ほかの端末のファイルを読む → ③合体の計画（js/sync.js）→ ④⑤ IndexedDB に入れて srs を作り直す
 //         → 問題パック（js/pack-sync.js。フェーズD）：墓標で消えたパックを消す・新しい版を受け取る・この端末にしかない版を送る・いらないファイルを消す
-//         → ⑥自分のファイル（記録と、持っているパックの一覧）を、合体したあとの端末の中身で上書き。
+//         → 模試の途中保存（js/mock-sync.js。設計書 22）：セットごとに最後に操作した途中保存を選ぶ・採点した／捨てた回は消す
+//         → ⑥自分のファイル（記録と、持っているパックの一覧・模試の途中保存）を、合体したあとの端末の中身で上書き。
 // 読めないファイル（壊れている・新しすぎる版）は飛ばして、ほかのファイルで続ける。自分のファイルは壊さない
 import {
   pickDeviceFiles, parseSyncFile, planSync, applySyncPlan, buildSyncFile, syncDevices, syncFileName,
@@ -10,6 +11,7 @@ import {
 } from './sync.js';
 import { DriveError } from './drive.js';
 import { planPackSync, localPackList, parsePackFile, adoptPack, removeLocalPack, packFileText, packFileName } from './pack-sync.js';
+import { syncMockProgress, mockSyncPayload } from './mock-sync.js';
 
 /** 前回の結果の文（設定・今日タブに出す）。error が true なら目立たせる */
 export const RESULT_TEXT = Object.freeze({
@@ -44,9 +46,10 @@ export function failureCode(e) {
  * @param {string} [p.appVersion]
  * @param {Storage} [p.storage] 同期の状態の保存先（テストでは差し替える）
  * @param {() => number} [p.now]
+ * @param {(keys: string[]) => void} [p.onMocks] 模試の途中保存が変わったとき（解いている模試を置き換える・閉じる）。保存した直後に、同じ流れの中で呼ぶ
  * @returns {Promise<{ code: string, changed: boolean, summary?: object, skipped?: object[], error?: Error }>}
  */
-export async function syncOnce({ db, drive, getSettings, setSettings, appVersion = '', storage = globalThis.localStorage, now = () => Date.now() }) {
+export async function syncOnce({ db, drive, getSettings, setSettings, appVersion = '', storage = globalThis.localStorage, now = () => Date.now(), onMocks = null }) {
   let state = ensureDeviceId(storage);
   if (!state.enabled) return { code: 'off', changed: false };
   const selfId = state.deviceId;
@@ -121,12 +124,22 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     }
 
     // ⑥ 自分のファイルを上書き（合体したあとの DB の中身で。この間に解いた記録も入る）
-    const at = now();
     const [attempts2, runs2] = await Promise.all([db.getAll('attempts'), db.getAll('runs')]);
+    const packList = await localPackList(db);
+    // 模試の途中保存：ここから自分のファイルを作るまで await をはさまない（この端末で解き進めた分を上書きしないように、読み直してから合わせる）
+    const at = now();
+    const mockPlan = syncMockProgress({ remotes, runIds: runs2.map((r) => r.runId), packIds: packList.map((x) => x.packId), storage, now: at });
+    if (mockPlan.changedKeys.length && onMocks) {
+      try {
+        onMocks(mockPlan.changedKeys);
+      } catch {
+        /* 画面の失敗で、同期を止めない */
+      }
+    }
     const file = buildSyncFile({
       deviceId: selfId, deviceName: state.deviceName, appVersion, now: at,
       attempts: attempts2, runs: runs2, settings: localSyncSettings(nextSettings, state), tombstones: state.tombstones,
-      packs: await localPackList(db),
+      packs: packList, mocks: mockSyncPayload(mockPlan.progress, mockPlan.gone),
     });
     const text = JSON.stringify(file);
     let wrote = false;
@@ -163,13 +176,16 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
         devices,
         lastResult: {
           at, code, added: plan.summary.addedAttempts, removed: plan.summary.removedAttempts, files: plan.summary.files, skipped: skipped.length,
-          packsIn: packs.received, packsGone: packs.removed,
+          packsIn: packs.received, packsGone: packs.removed, mocksIn: mockPlan.adopted,
         },
       },
       storage,
     );
     const packsChanged = packs.received > 0 || packs.removed > 0;
-    return { code, changed: plan.changed || packsChanged, packsChanged, settingsChanged: Object.keys(patch).length > 0, summary: plan.summary, packs, skipped };
+    return {
+      code, changed: plan.changed || packsChanged || mockPlan.changedKeys.length > 0, packsChanged, mocksChanged: mockPlan.changedKeys,
+      settingsChanged: Object.keys(patch).length > 0, summary: plan.summary, packs, skipped,
+    };
   } catch (e) {
     const code = failureCode(e);
     saveSyncState({ lastResult: { at: now(), code } }, storage);
@@ -212,5 +228,12 @@ export function createSyncer({ run, now = () => Date.now(), minGapMs = 30 * 1000
     return running;
   }
 
-  return { request, isRunning: () => !!running };
+  return {
+    request,
+    isRunning: () => !!running,
+    /** 走っている同期（なければ null） */
+    current: () => running,
+    /** 前回の同期を始めた時刻（まだなら null） */
+    lastStartedAt: () => lastStart,
+  };
 }

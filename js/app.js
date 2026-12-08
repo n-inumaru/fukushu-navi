@@ -16,7 +16,7 @@ import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 import { createSyncControl } from './sync-control.js';
 
-export const APP_VERSION = '0.9.2'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.10.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -73,6 +73,8 @@ const ctx = {
   appVersion: APP_VERSION,
   /** 解いた回が終わった（練習・復習・模試）→ 同期（オンのときだけ） */
   runEnded: () => sync.runEnded(),
+  /** 模試を始める前に、ほかの端末の途中保存を入れておく（同期がオンのときだけ。設計書 22） */
+  syncSettle: (opts) => sync.settle(opts),
 };
 
 // 同期（設計書 21）。オフなら何もしない（Google のスクリプトも読み込まない＝外部との通信なし）
@@ -83,6 +85,8 @@ const sync = createSyncControl({
   setSettings: (patch) => (state.settings = saveSettings(patch)),
   appVersion: APP_VERSION,
   onUpdate: () => refreshAfterSync(),
+  // 模試の途中保存が変わった → 解いている模試を置き換える・閉じる（設計書 22）
+  onMocks: (keys) => exam.onSynced(keys),
 });
 ctx.sync = sync;
 

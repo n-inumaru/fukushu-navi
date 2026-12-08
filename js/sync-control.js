@@ -13,6 +13,8 @@ import { CLIENT_ID } from './sync-config.js';
 const MAX_SILENT_FAILS = 3;
 const SILENT_GAP_MS = 15 * 1000; // 静かな取り直しを試す間隔（失敗したとき、タップのたびに窓が出ないように）
 const RUN_END_DELAY_MS = 1500; // 解き終わり：続けて閉じる操作をまとめて1回に
+const SETTLE_FRESH_MS = 30 * 1000; // 模試を始めるとき：これより前に同期していたら、同期し直す（設計書 22）
+const SETTLE_TIMEOUT_MS = 6 * 1000; // 模試を始めるとき：同期を待つのはここまで
 
 /**
  * @param {object} p
@@ -21,14 +23,15 @@ const RUN_END_DELAY_MS = 1500; // 解き終わり：続けて閉じる操作を�
  * @param {(patch: object) => object} p.setSettings 同期で目標・区切りが変わったときに保存する（更新時刻は変えない）
  * @param {string} p.appVersion
  * @param {(info: { changed: boolean }) => void} p.onUpdate 状態が変わった・記録が増えたとき（画面を描き直す）
+ * @param {(keys: string[]) => void} [p.onMocks] 同期で模試の途中保存が変わったとき（解いている模試を置き換える・閉じる。設計書 22）
  */
-export function createSyncControl({ getDb, getSettings, setSettings, appVersion, onUpdate, clientId = CLIENT_ID }) {
+export function createSyncControl({ getDb, getSettings, setSettings, appVersion, onUpdate, onMocks, clientId = CLIENT_ID }) {
   const auth = createGoogleAuth({ clientId });
   const drive = createDrive({ getToken: () => auth.token(), onAuthError: () => auth.clear() });
   const syncer = createSyncer({
     run: async () => {
       notify(false);
-      return syncOnce({ db: getDb(), drive, getSettings, setSettings, appVersion });
+      return syncOnce({ db: getDb(), drive, getSettings, setSettings, appVersion, onMocks });
     },
   });
   let silentFails = 0;
@@ -147,8 +150,30 @@ export function createSyncControl({ getDb, getSettings, setSettings, appVersion,
       request('manual');
     },
 
-    /** 解いた回が終わった（練習・復習・模試）。少し待ってまとめて1回 */
+    /** 解いた回が終わった（練習・復習・模試。模試の中断も）。少し待ってまとめて1回 */
     runEnded,
+
+    /**
+     * 模試を始める前に、ほかの端末の途中保存を入れておく（設計書 22）。同期が走っていれば終わるのを待つ。
+     * 少し前（30秒）から同期していなければ、同期する。待つのは最長6秒（だめなら手元の途中保存で始める）。
+     * 同期がオフ・トークンがないときは、すぐ返す
+     * @param {{ onWait?: () => void }} [p] 待つことになったとき（トーストを出す）
+     * @returns {Promise<boolean>} 待ったか
+     */
+    async settle({ onWait } = {}) {
+      if (!enabled() || !auth.token()) return false;
+      let job = syncer.current();
+      if (!job) {
+        const last = syncer.lastStartedAt();
+        if (last != null && Date.now() - last < SETTLE_FRESH_MS) return false;
+        job = request('mock-open');
+      }
+      onWait?.();
+      let t = 0;
+      await Promise.race([job.catch(() => null), new Promise((ok) => (t = setTimeout(ok, SETTLE_TIMEOUT_MS)))]);
+      clearTimeout(t);
+      return true;
+    },
 
     /** 設定で目標・区切りを変えた（同期の合体で、新しい方が勝つように時刻を残す） */
     touchSettings: (keys) => touchSettings(keys),

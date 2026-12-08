@@ -16,6 +16,7 @@ import { cleanAttempt } from './backup.js';
 import { DEFAULT_DAY_START_HOUR, normalizeDayStartHour } from './dates.js';
 import { replay } from './srs.js';
 import { cleanPackList } from './pack-sync.js';
+import { cleanMockSync } from './mock-sync.js';
 
 export const SYNC_FORMAT = 'study-navi-sync';
 export const SYNC_VERSION = 1;
@@ -176,9 +177,10 @@ export function mergeSettings(local, remotes = []) {
  * @param {{ deviceId: string, deviceName?: string, appVersion?: string, now?: number,
  *   attempts: object[], runs: object[], settings: object, tombstones?: object[] }} p
  *   settings は { dailyGoal, dayStartHour, updatedAt: { dailyGoal, dayStartHour } }。
- *   packs は、この端末が持っている問題パックの一覧 [{ packId, version, at, hash }]（パックの同期＝js/pack-sync.js。フェーズD）
+ *   packs は、この端末が持っている問題パックの一覧 [{ packId, version, at, hash }]（パックの同期＝js/pack-sync.js。フェーズD）。
+ *   mocks は、模試の途中保存と捨てた回の印 { progress, gone }（js/mock-sync.js。設計書 22）
  */
-export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [], packs = [] }) {
+export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [], packs = [], mocks = null }) {
   if (!isDeviceId(deviceId)) throw new RangeError(`端末ID が正しくありません: ${deviceId}`);
   return {
     format: SYNC_FORMAT,
@@ -190,6 +192,7 @@ export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now 
     settings: cleanSyncSettings(settings),
     tombstones: mergeTombstones(tombstones),
     packs: cleanPackList(packs),
+    mocks: cleanMockSync(mocks, now),
     attempts: attempts.map(({ id, ...rest }) => rest),
     runs,
   };
@@ -247,6 +250,7 @@ export function parseSyncFile(text) {
       settings: cleanSyncSettings(raw.settings),
       tombstones,
       packs: cleanPackList(raw.packs),
+      mocks: cleanMockSync(raw.mocks), // 前の版（0.9.x）のファイルにはない → 空
       attempts,
       runs,
     },
@@ -378,7 +382,7 @@ export const DEFAULT_SYNC_STATE = Object.freeze({
 
 function cleanResult(r) {
   if (!isObj(r) || !RESULT_CODES.includes(r.code) || !Number.isFinite(r.at)) return null;
-  return { at: r.at, code: r.code, added: count(r.added), removed: count(r.removed), files: count(r.files), skipped: count(r.skipped), packsIn: count(r.packsIn), packsGone: count(r.packsGone) };
+  return { at: r.at, code: r.code, added: count(r.added), removed: count(r.removed), files: count(r.files), skipped: count(r.skipped), packsIn: count(r.packsIn), packsGone: count(r.packsGone), mocksIn: count(r.mocksIn) };
 }
 
 function cleanDevices(list) {

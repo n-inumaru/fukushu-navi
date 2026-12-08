@@ -79,6 +79,7 @@ export function newProgress({ pack, setName, qids, orders = {}, now, rand = Math
     spent: {},
     limitSec: limitSecOf(pack.exam),
     savedAt: now,
+    editedAt: now,
   };
 }
 
@@ -108,6 +109,8 @@ export function sanitizeProgress(raw) {
     spent: pickMap(raw.spent, (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0),
     limitSec: typeof raw.limitSec === 'number' && raw.limitSec > 0 ? raw.limitSec : null,
     savedAt: num(raw.savedAt),
+    // 最後に答え・見直しの印・移動をした時刻（時間が進んだだけでは変えない。同期でどちらの途中保存を使うかを決める＝設計書 22）。前の版の途中保存は savedAt
+    editedAt: num(raw.editedAt, num(raw.savedAt)),
   };
 }
 
@@ -150,6 +153,20 @@ export function loadAllProgress(storage = globalThis.localStorage) {
   }
   return out;
 }
+
+/** 途中保存の全部を書き直す（同期の合体のあと）。保存できなかったら false */
+export function saveAllProgress(all, storage = globalThis.localStorage) {
+  try {
+    if (Object.keys(all).length) storage.setItem(MOCK_KEY, JSON.stringify(all));
+    else storage.removeItem(MOCK_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 答え・見直しの印・移動をしたしるし（editedAt を変える）。元の途中保存は変えない */
+export const edited = (p, now = Date.now()) => ({ ...p, editedAt: Math.max(now, p.editedAt + 1) });
 
 /** 途中保存を書く（p が null なら消す）。保存できなかったら false */
 export function saveProgress(packId, setName, p, storage = globalThis.localStorage) {

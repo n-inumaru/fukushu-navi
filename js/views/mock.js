@@ -5,6 +5,7 @@ import { answeredCount, clockText, fitProgress, isBlankProgress, loadAllProgress
 import { dateTimeText, esc, num, pct } from '../format.js';
 import { icon } from '../icons.js';
 import { confirmDialog } from '../ui.js';
+import { addGone } from '../mock-sync.js';
 
 export function createMockView(ctx) {
   let sel = null; // 開いているセット { packId, setName }（null ＝一覧）
@@ -164,6 +165,9 @@ export function createMockView(ctx) {
           danger: true,
         });
         if (yes) {
+          // 捨てた回の印：ほかの端末に残っている同じ回の途中保存も、次の同期で消える（設計書 22）
+          const old = loadAllProgress()[progressKey(sel.packId, sel.setName)];
+          if (old) addGone(old.runId);
           saveProgress(sel.packId, sel.setName, null);
           await ctx.startMock({ ...sel, fresh: true });
         }

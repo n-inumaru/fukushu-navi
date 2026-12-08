@@ -1,11 +1,14 @@
 // 模試の画面：本番形式で解く（制限時間・問題の行き来・見直しの印・途中保存）→ 採点の結果（得点・合格の目安・分野別・解説）。
 // 入口は begin（模試を始める／続きから）と showResult（保存した回の結果を見る）。
 // 採点のときに attempts（mode 'mock'）・srs・runs をまとめて保存する。計算は js/mock.js を呼ぶだけ
+// 同期がオンなら、途中保存はほかの端末とも合わせる（設計書 22）：始める前に同期を待つ・中断したら同期・
+// 解いている間に同期で途中保存が変わったら、置き換える（ほかの端末で続きを解いた）か閉じる（ほかの端末で採点した）
 
 import {
   addTime,
   answeredCount,
   clockText,
+  edited,
   fitProgress,
   isBlankProgress,
   loadAllProgress,
@@ -18,6 +21,7 @@ import {
   remainingSec,
   saveProgress,
 } from './mock.js';
+import { newerProgress } from './mock-sync.js';
 import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
 import { dateTimeText, esc, num, pct } from './format.js';
 import { icon } from './icons.js';
@@ -30,12 +34,14 @@ const SAVE_EVERY_SEC = 5;
 
 export function createMockExam(ctx) {
   /**
-   * 解いている間：{ mode: 'exam', pack, byQid, p（途中保存）, segAt（時間を数え始めた時刻。止まっていれば null）, finishing }
+   * 解いている間：{ mode: 'exam', pack, byQid, p（途中保存）, segAt（時間を数え始めた時刻。止まっていれば null）, finishing,
+   *              dropped（ほかの端末で採点・やり直しをしたので閉じるところ。もう保存しない） }
    * 結果：{ mode: 'result', pack, byQid, run, grade, fresh（いま採点したか）, filter }
    */
   let S = null;
   let timer = 0;
   let sinceSave = 0;
+  let starting = false; // 始める途中（同期を待っている間）に、もう一度押されても1回だけ
 
   // =====================================================================
   // 入口
@@ -51,6 +57,18 @@ export function createMockExam(ctx) {
    * @param {{ packId: string, setName: string, fresh?: boolean }} p
    */
   async function begin({ packId, setName, fresh = false }) {
+    if (starting) return;
+    starting = true;
+    try {
+      // ほかの端末で中断した途中保存を、先に入れておく（同期がオンのときだけ。最初からやり直すときは待たない）
+      if (!fresh) await ctx.syncSettle?.({ onWait: () => toast('ほかの端末の途中保存を確かめています…') });
+      await beginNow({ packId, setName, fresh });
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function beginNow({ packId, setName, fresh }) {
     const { pack, questions, byQid } = await load(packId);
     if (!pack) return;
     const set = mockSets({ pack, questions }).find((s) => s.name === setName);
@@ -103,7 +121,7 @@ export function createMockExam(ctx) {
 
   function persist() {
     // 答えも見直しの印もないときは保存しない（誤って開いて閉じても、「続きから」が残らない）
-    if (S?.mode === 'exam') saveProgress(S.p.packId, S.p.setName, isBlankProgress(S.p) ? null : S.p);
+    if (S?.mode === 'exam' && !S.dropped) saveProgress(S.p.packId, S.p.setName, isBlankProgress(S.p) ? null : S.p);
   }
 
   function startClock() {
@@ -322,6 +340,7 @@ export function createMockExam(ctx) {
 
   async function onAction(btn) {
     if (!S) return;
+    if (S.dropped && btn.dataset.action !== 'mock-exit') return;
     const a = btn.dataset.action;
     if (a === 'close-sheet') {
       closeSheet();
@@ -375,7 +394,7 @@ export function createMockExam(ctx) {
     const answers = { ...S.p.answers };
     if (next.length) answers[qid] = next;
     else delete answers[qid];
-    S.p = { ...S.p, answers };
+    S.p = edited({ ...S.p, answers });
     persist();
     ctx.render();
   }
@@ -383,7 +402,7 @@ export function createMockExam(ctx) {
   function toggleFlag() {
     const { qid } = current();
     const flags = S.p.flags.includes(qid) ? S.p.flags.filter((x) => x !== qid) : [...S.p.flags, qid];
-    S.p = { ...S.p, flags };
+    S.p = edited({ ...S.p, flags });
     persist();
     ctx.render();
   }
@@ -393,7 +412,7 @@ export function createMockExam(ctx) {
     if (!(i >= 0 && i < S.p.qids.length) || i === S.p.idx) return;
     document.activeElement?.blur?.();
     commit();
-    S.p = { ...S.p, idx: i };
+    S.p = edited({ ...S.p, idx: i });
     persist();
     window.scrollTo({ top: 0 });
     ctx.render();
@@ -463,11 +482,45 @@ export function createMockExam(ctx) {
 
   /** 中断（途中まで保存）／結果を閉じる */
   function exit() {
-    if (S.mode === 'exam') {
+    if (S.mode === 'exam' && !S.dropped) {
       stopClock();
       toast(isBlankProgress(S.p) ? '何も解いていないので、保存していません' : '途中まで保存しました。模試タブの「続きから」で再開できます');
+      if (!isBlankProgress(S.p)) ctx.runEnded?.(); // 中断した → 同期（オンのときだけ）。ほかの端末の「続きから」で続けられるように
     }
     ctx.popLevel('mock', close);
+  }
+
+  /**
+   * 同期で途中保存が変わった（js/sync-run.js が、保存した直後に呼ぶ）。解いているセットなら：
+   * ほかの端末の新しい途中保存 → それに置き換える／ほかの端末で採点・やり直しをして消えた → 保存せずに閉じる
+   * @param {string[]} keys 変わった途中保存のキー
+   */
+  function onSynced(keys) {
+    if (!S || S.mode !== 'exam' || S.finishing || S.dropped) return;
+    const key = progressKey(S.p.packId, S.p.setName);
+    if (!keys.includes(key)) return;
+    const stored = loadAllProgress()[key] || null;
+    if (stored) {
+      if (stored.runId === S.p.runId && !newerProgress(stored, S.p)) return; // この端末の方が新しい（保存したものと同じ）
+      const fitted = fitProgress(stored, S.byQid);
+      if (!fitted) return;
+      const running = S.segAt != null;
+      S.p = { ...fitted, limitSec: S.p.limitSec };
+      S.segAt = running ? Date.now() : null;
+      closeSheet();
+      document.activeElement?.blur?.();
+      ctx.render();
+      toast('ほかの端末で解いた続きを読み込みました');
+      const left = remainingSec(S.p);
+      if (left != null && left <= 0) finish(true);
+    } else if (!isBlankProgress(S.p)) {
+      S.dropped = true;
+      clearInterval(timer);
+      timer = 0;
+      closeSheet();
+      toast('ほかの端末でこの模試を採点（またはやり直し）したので、閉じました');
+      ctx.popLevel('mock', close);
+    }
   }
 
   function close() {
@@ -486,7 +539,7 @@ export function createMockExam(ctx) {
     const answers = { ...S.p.answers };
     if (e.target.value.trim()) answers[qid] = e.target.value;
     else delete answers[qid];
-    S.p = { ...S.p, answers };
+    S.p = edited({ ...S.p, answers });
     persist();
   }
 
@@ -533,6 +586,7 @@ export function createMockExam(ctx) {
     onKeydown,
     onFocusIn,
     onVisibility,
+    onSynced,
     close,
   };
 }

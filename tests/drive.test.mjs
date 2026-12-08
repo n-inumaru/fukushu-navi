@@ -224,7 +224,7 @@ test('同期1回：2台で解いた記録が合体し、同じ srs になる。�
 
   const sa = loadSyncState(A.storage);
   assert.equal(sa.lastSyncAt, at(2026, 12, 6, 11));
-  assert.deepEqual(sa.lastResult, { at: at(2026, 12, 6, 11), code: 'ok', added: 2, removed: 0, files: 1, skipped: 0, packsIn: 0, packsGone: 0 });
+  assert.deepEqual(sa.lastResult, { at: at(2026, 12, 6, 11), code: 'ok', added: 2, removed: 0, files: 1, skipped: 0, packsIn: 0, packsGone: 0, mocksIn: 0 });
   assert.deepEqual(sa.devices, [{ deviceId: ID_B, name: 'スマホ', lastSyncAt: at(2026, 12, 6, 10), unreadable: false }]);
   assert.ok(!A.storage.map.get('study-navi:sync').includes('tok-'), '同期の状態にトークンを入れない');
 });
