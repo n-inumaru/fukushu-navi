@@ -3,7 +3,7 @@
 // 問題パック・解いた記録は IndexedDB にあるので、ここ（キャッシュ）とは関係ない。
 // 同期（設計書 21）の Google への通信（ログイン・ドライブ）は、横取りもキャッシュもしない（下の fetch で、ほかのサイトへの通信はそのまま通す）。
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const CACHE = `study-navi-${VERSION}`;
 const ASSETS = [
   './',
@@ -29,6 +29,8 @@ const ASSETS = [
   './js/practice.js',
   './js/q-view.js',
   './js/queue.js',
+  './js/result-export.js',
+  './js/result-share.js',
   './js/quiz.js',
   './js/settings.js',
   './js/srs.js',

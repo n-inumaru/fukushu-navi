@@ -1423,6 +1423,170 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   }
 }
 
+// ---------------------------------------------------------------
+// 結果の書き出し（設計書 23）：今日の復習・練習・模試（採点の直後と履歴から開いた回）の結果の画面から、その回だけを JSON で
+// 保存（download イベントで中身を確かめる）・コピー（クリップボードを読み戻す）。バックアップの読み込みは専用の文で断る
+{
+  const rc = await browser.newContext({ ...DEVICE, permissions: ['clipboard-read', 'clipboard-write'] });
+  const rp = await rc.newPage();
+  await rp.clock.setFixedTime(NOW);
+  watch(rp, '(result-export)');
+  const t = (sel) => text(sel, rp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const sheetOpen = () => rp.waitForFunction(() => document.getElementById('sheet').open);
+  const sheetClosed = () => rp.waitForFunction(() => !document.getElementById('sheet').open);
+  const qBy = async (qid) => (await idb('questions', rp)).find((x) => x.qid === qid);
+  /** 出題画面を、結果の画面になるまで解く。wrong＝誤りにする位置（0始まり）。正解は偶数番目が「自信あり」、奇数番目が「あやふや」 */
+  const solveAll = async (wrong = []) => {
+    for (let i = 0; ; i += 1) {
+      const q = await qBy(await rp.getAttribute('.q-card', 'data-qid'));
+      const right = !wrong.includes(i);
+      if (q.k === 'w') await rp.fill('#written', right ? q.a[0] : 'ちがう');
+      else for (const j of right ? q.a : [q.o.findIndex((_, x) => !q.a.includes(x))]) await rp.click(`.choices [data-ch="${j}"]`);
+      await rp.click('[data-action="check"]');
+      await rp.waitForSelector('.explain');
+      const before = await text('.quiz-count', rp);
+      await rp.click(right ? `[data-action="conf"][data-v="${i % 2 ? 'unsure' : 'sure'}"]` : '[data-action="next"]');
+      await rp.waitForFunction((b) => document.querySelector('.result-card') || document.querySelector('.quiz-count')?.innerText !== b, before);
+      if (await rp.locator('.result-card').count()) return;
+    }
+  };
+  /** 結果の画面のボタン → シート → 「ファイルに保存」「コピー」。{ name, text（ファイルの中身）, json } を返す */
+  const exportFlow = async (label) => {
+    ok((await rp.locator('.result-export [data-action="result-export"]').count()) === 1, `${label}：得点のカードの下に「結果を書き出す（JSON）」`);
+    ok((await t('.result-export')).includes('結果を書き出す（JSON）'), `${label}：ボタンの文字`);
+    await auditOk(`${label}（結果）`, rp);
+    await rp.click('[data-action="result-export"]');
+    await sheetOpen();
+    const sheetText = await t('#sheet');
+    ok(sheetText.includes('この回の結果を書き出す') && sheetText.includes('Claude に分析を頼むときに渡す用です') && sheetText.includes('ファイルに保存') && sheetText.includes('コピー'), `${label}：シートの題・説明・ボタン`);
+    ok((await rp.evaluate(() => document.activeElement?.closest?.('#sheet') && document.activeElement.matches('input, textarea'))) !== true, `${label}：入力欄にフォーカスしない（autofocus なし）`);
+    await auditOk(`${label}（シート）`, rp);
+    if (label === '練習') await shot('result-export-sheet', false, rp);
+    const [dl] = await Promise.all([rp.waitForEvent('download'), rp.click('[data-action="result-save"]')]);
+    const fileText = readFileSync(await dl.path(), 'utf8');
+    ok((await t('#toast')).includes('保存しました'), `${label}：保存のトースト`);
+    await rp.click('[data-action="result-copy"]');
+    await rp.waitForFunction(() => document.getElementById('toast').textContent.includes('コピーしました'));
+    ok((await t('#toast')).includes('Claude に貼り付けてください'), `${label}：コピーのトースト`);
+    ok((await rp.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n') === fileText.replace(/\r\n/g, '\n'), // Windows のクリップボードは改行を CRLF にする
+       `${label}：コピーした中身は、保存したファイルと同じ`);
+    await rp.click('#sheet [data-action="close-sheet"]');
+    await sheetClosed();
+    return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
+  };
+  const checkCommon = (r, label) => {
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.11.0', `${label}：形式 study-navi-result・版1・アプリ 0.11.0`);
+    ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
+    ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
+    ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
+    ok(r.json.items.filter((x) => x.result === 'ng' || x.conf === 'unsure').every((x) => x.q && x.correct && x.topic && x.kind), `${label}：不正解・あやふやの問題には問題文・正解・小分類がある`);
+    ok(r.json.items.every((x) => !('e' in x) && !('w' in x) && !('n' in x)), `${label}：解説は入れない`);
+    ok(r.text.split('\n').filter((l) => l.startsWith('    {"no":')).length === r.json.items.length, `${label}：items は1問1行`);
+  };
+
+  step('結果の書き出し：今日の復習（2つのパックの新しい問題）');
+  await rp.goto(BASE);
+  await rp.waitForSelector('#app:not([hidden]) .view .empty');
+  await rp.click('[data-tab="settings"]');
+  await rp.setInputFiles('#pack-file', SAMPLE);
+  await answer(true, rp);
+  await rp.setInputFiles('#pack-file', { name: 'e2e.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(E2E_PACK)) });
+  await answer(true, rp);
+  await rp.click('[data-tab="today"]');
+  await rp.waitForSelector('[data-action="today-start"]');
+  await rp.click('[data-action="today-start"]');
+  await rp.waitForSelector('.quiz .q-card');
+  await solveAll([0, 3]);
+  const rv = await exportFlow('今日の復習');
+  checkCommon(rv, '今日の復習');
+  ok(/^studynavi-result-20261203-2100-review\.json$/.test(rv.name), `今日の復習：ファイル名（${rv.name}）`);
+  ok(rv.json.run.mode === 'review' && rv.json.run.label === '今日の復習' && rv.json.run.score === rv.json.items.filter((x) => x.result === 'ok').length, '今日の復習：mode・名前・得点');
+  ok(rv.json.run.packs.map((p) => p.id).sort().join() === 'e2e,sample' && new Set(rv.json.areas.map((a) => a.pack)).size === 2, '今日の復習：2つのパックが packs と areas に出る');
+  ok(rv.json.items[0].result === 'ng' && rv.json.items[0].answer !== undefined && rv.json.items[3].result === 'ng', '今日の復習：誤りに指定した問題が不正解');
+  ok(!('pass' in rv.json.run) && !('usedSec' in rv.json.run), '今日の復習：模試だけの項目は出ない');
+  await shot('result-export-review', false, rp);
+  await rp.click('[data-action="to-list"]');
+  await rp.waitForSelector('.today-goal');
+
+  step('結果の書き出し：練習（自信を後から選んだ分が入る）');
+  await rp.click('[data-tab="questions"]');
+  await rp.click('.pack-card[data-id="sample"]');
+  await rp.waitForSelector('[data-action="start"][data-scope="all"]');
+  await rp.click('[data-action="start"][data-scope="all"]');
+  await rp.waitForSelector('.quiz .q-card');
+  await solveAll([0, 4]);
+  const pr = await exportFlow('練習');
+  checkCommon(pr, '練習');
+  ok(/^studynavi-result-20261203-2100-practice\.json$/.test(pr.name), `練習：ファイル名（${pr.name}）`);
+  ok(pr.json.run.mode === 'practice' && pr.json.run.score === 8 && pr.json.run.total === 10 && pr.json.items.length === 10, '練習：8／10・10問');
+  ok(pr.json.items.filter((x) => x.result === 'ok' && x.conf === 'unsure').length === 5 && pr.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').length === 3, '練習：後から選んだ自信（自信あり3・あやふや5）が入っている');
+  ok(pr.json.items.filter((x) => 'q' in x).length === 7, '練習：問題文つきは、不正解2＋あやふや5＝7問');
+  ok(pr.json.run.packs.length === 1 && pr.json.run.packs[0].id === 'sample' && pr.json.areas.length === 2, '練習：パック1つ・分野2つ');
+  ok(pr.json.items.every((x) => !('flag' in x)) && !('setName' in pr.json.run), '練習：見直しの印・セット名はない');
+  await rp.click('[data-action="to-list"]');
+  await rp.waitForSelector('.row-btn');
+
+  step('結果の書き出し：模試（採点の直後と、履歴から開いた回）');
+  await rp.click('[data-tab="mock"]');
+  await rp.waitForSelector('.row-btn[data-action="open-set"][data-pack="sample"]');
+  await rp.click('.row-btn[data-action="open-set"][data-pack="sample"][data-set="サンプル1"]');
+  await rp.waitForSelector('[data-action="mock-start"]');
+  await rp.click('[data-action="mock-start"]');
+  await rp.waitForSelector('.mock-exam');
+  for (let i = 0; i < 10; i += 1) {
+    const q = await qBy(await rp.getAttribute('.q-card', 'data-qid'));
+    if (i !== 9) {
+      const right = i !== 0;
+      if (q.k === 'w') await rp.fill('#written', right ? q.a[0] : 'ちがう');
+      else for (const j of right ? q.a : [q.o.findIndex((_, x) => !q.a.includes(x))]) await rp.click(`.choices [data-ch="${j}"]`);
+    }
+    if (i === 1) await rp.click('[data-action="mock-flag"]'); // 正解＋見直しの印 → あやふや
+    if (i === 9) {
+      await rp.click('.quiz-actions [data-action="mock-finish"]');
+      await answer(true, rp);
+    } else {
+      const before = await t('.mock-qno');
+      await rp.click('[data-action="mock-next"]');
+      await rp.waitForFunction((b) => document.querySelector('.mock-qno')?.innerText !== b, before);
+    }
+  }
+  await rp.waitForSelector('.mock-result');
+  const mk = await exportFlow('模試（採点の直後）');
+  checkCommon(mk, '模試（採点の直後）');
+  ok(/^studynavi-result-20261203-2100-mock\.json$/.test(mk.name), `模試：ファイル名（${mk.name}）`);
+  const mr = mk.json.run;
+  ok(mr.mode === 'mock' && mr.setName === 'サンプル1' && mr.score === 8 && mr.total === 10 && mr.pass === 0.7 && mr.passed === true && mr.limitSec === 600 && mr.timeUp === false && Number.isFinite(mr.usedSec), '模試：セット名・8／10・合格の目安・制限時間・時間切れなし');
+  ok(mk.json.items[0].result === 'ng' && mk.json.items[0].answer !== null && mk.json.items[9].result === 'ng' && mk.json.items[9].answer === null, '模試：Q1 は誤り、Q10 は未回答（answer が null）');
+  ok(mk.json.items[1].flag === true && mk.json.items[1].conf === 'unsure' && 'q' in mk.json.items[1] && mk.json.items.filter((x) => x.flag).length === 1, '模試：見直しの印つきの正解はあやふや（flag・問題文つき）');
+  ok(mk.json.items.filter((x) => 'q' in x).length === 3 && mk.json.areas.length === 2, '模試：問題文つきは不正解2＋あやふや1＝3問・分野2つ');
+  ok(mk.json.items.map((x) => x.qid).join() === (await idb('runs', rp)).find((r) => r.mode === 'mock').qids.join(), '模試：問題の順は回の問題の順');
+  await shot('result-export-mock', false, rp);
+  // 履歴から開いた回：同じ中身
+  await rp.click('.quiz-bar [data-action="mock-exit"]');
+  await rp.waitForSelector('[data-action="mock-result"]');
+  await rp.click('[data-action="mock-result"]');
+  await rp.waitForSelector('.mock-result');
+  const mh = await exportFlow('模試（履歴から）');
+  ok(JSON.stringify(mh.json.items) === JSON.stringify(mk.json.items) && JSON.stringify(mh.json.run) === JSON.stringify(mk.json.run) && JSON.stringify(mh.json.areas) === JSON.stringify(mk.json.areas), '模試：履歴から開いても、採点の直後と同じ中身');
+  await noSideScroll('模試の結果（書き出しボタンあり）', rp);
+  await rp.click('.quiz-bar [data-action="mock-exit"]');
+  await rp.waitForSelector('[data-action="mock-result"]');
+
+  step('結果の書き出し：バックアップの読み込みでは、専用の文で断る（記録は変わらない）');
+  const before = JSON.stringify([await idb('attempts', rp), await idb('runs', rp)]);
+  const resultPath = join(OUT, mk.name);
+  writeFileSync(resultPath, mk.text);
+  await rp.click('[data-tab="settings"]');
+  await rp.waitForSelector('#backup-file', { state: 'attached' });
+  await rp.setInputFiles('#backup-file', resultPath);
+  await modalOpen(rp);
+  ok((await t('#modal')).includes('これは1回分の結果のファイルです。バックアップの読み込みには使えません'), '専用の文で断る');
+  await answer(true, rp);
+  ok(JSON.stringify([await idb('attempts', rp), await idb('runs', rp)]) === before, '記録は置き換わっていない');
+  await rc.close();
+}
+
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');
 ok(external.length === 0, `外部への通信 0件${external.length ? `（${[...new Set(external)].slice(0, 5).join(', ')}）` : ''}`);
 ok((await page.evaluate(() => typeof window.google)) === 'undefined', 'Google のスクリプトを読み込んでいない');

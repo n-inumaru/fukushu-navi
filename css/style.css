@@ -1079,6 +1079,13 @@ body.in-quiz .view {
   text-align: left;
 }
 
+/* 結果の画面の「結果を書き出す（JSON）」（得点のカードの下。設計書 23） */
+.result-export {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 12px;
+}
+
 .result-list {
   display: grid;
   gap: 6px;

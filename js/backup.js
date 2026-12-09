@@ -7,6 +7,7 @@
 // - 中身は検証する（壊れた行は落として数える）。attempts の連番（id）は書き出さない（読み込むと付け直す）
 import { normalizeDayStartHour } from './dates.js';
 import { isValidState } from './srs.js';
+import { RESULT_FORMAT } from './result-export.js';
 
 export const BACKUP_FORMAT = 'study-navi-backup';
 export const BACKUP_VERSION = 1;
@@ -63,6 +64,8 @@ export function parseBackup(text) {
   } catch {
     return { ok: false, errors: ['JSON として読めません（バックアップのファイルではないようです）'] };
   }
+  // 1回分の結果（設計書 23）は、読み込むと全部の記録がその1回分に置き換わってしまうので、専用の文で断る
+  if (isObj(raw) && raw.format === RESULT_FORMAT) return { ok: false, errors: ['これは1回分の結果のファイルです。バックアップの読み込みには使えません（Claude に渡して分析してもらう用です）'] };
   if (!isObj(raw) || raw.format !== BACKUP_FORMAT) return { ok: false, errors: ['スタディナビのバックアップのファイルではありません'] };
   if (!Number.isInteger(raw.version) || raw.version < 1) return { ok: false, errors: ['バックアップの版が読めません'] };
   if (raw.version > BACKUP_VERSION) return { ok: false, errors: ['このアプリより新しい版のバックアップです。アプリを新しくしてから読み込んでください'] };

@@ -8,13 +8,15 @@ import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
 import { esc, num } from './format.js';
 import { choicesHtml, explainHtml, metaHtml, stemHtml, writtenHtml } from './q-view.js';
 import { icon } from './icons.js';
-import { toast } from './ui.js';
+import { closeSheet, toast } from './ui.js';
 import { reviewRun } from './today.js';
+import { createResultShare, exportButtonHtml } from './result-share.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 
 export function createQuiz(ctx) {
   let S = null; // 出題中の回（null ＝出題していない）
+  const share = createResultShare(ctx); // 結果の書き出し（設計書 23）
 
   /**
    * @param {{ kind: 'practice'|'review', pack?: object, packs: Map<string,object>, questions: object[], scope?: object,
@@ -186,6 +188,7 @@ export function createQuiz(ctx) {
                 : '全問正解です。解いた結果は保存しました。'
           }</p>
         </section>
+        ${exportButtonHtml()}
         <ol class="result-list">${items}</ol>
       </div>
       <div class="quiz-actions">
@@ -205,6 +208,15 @@ export function createQuiz(ctx) {
       exit();
       return;
     }
+    if (a === 'close-sheet') {
+      closeSheet();
+      return;
+    }
+    if (S.done && a === 'result-export') {
+      await share.open(S.runId);
+      return;
+    }
+    if (S.done && share.onAction(a)) return;
     if (S.done) {
       if (a === 'retry-wrong') retryWrong();
       return;
@@ -334,6 +346,7 @@ export function createQuiz(ctx) {
   }
 
   function close() {
+    closeSheet();
     S = null;
   }
 

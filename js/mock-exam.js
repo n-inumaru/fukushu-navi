@@ -27,6 +27,7 @@ import { dateTimeText, esc, num, pct } from './format.js';
 import { icon } from './icons.js';
 import { closeAllDialogs, closeSheet, confirmDialog, openSheet, sheetHead, toast } from './ui.js';
 import { choicesHtml, explainHtml, metaHtml, reviewChoicesHtml, stemHtml, writtenHtml } from './q-view.js';
+import { createResultShare, exportButtonHtml } from './result-share.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 /** 途中保存を書く間隔（秒）。答え・印・移動のたびにも書く */
@@ -42,6 +43,7 @@ export function createMockExam(ctx) {
   let timer = 0;
   let sinceSave = 0;
   let starting = false; // 始める途中（同期を待っている間）に、もう一度押されても1回だけ
+  const share = createResultShare(ctx); // 結果の書き出し（設計書 23）
 
   // =====================================================================
   // 入口
@@ -288,6 +290,7 @@ export function createMockExam(ctx) {
           }
           <p class="card-sub mock-time">${time}${run.timeUp ? '（時間切れで自動採点）' : ''}・${esc(dateTimeText(run.endedAt))}</p>
         </section>
+        ${exportButtonHtml()}
         <h2 class="section-title">分野別の正答率</h2>
         <div class="card area-list">${g.areas
           .map((a) => {
@@ -352,7 +355,9 @@ export function createMockExam(ctx) {
     }
     if (btn.getAttribute('aria-disabled') === 'true') return;
     if (S.mode === 'result') {
-      if (a === 'mock-filter') {
+      if (a === 'result-export') await share.open(S.run.runId);
+      else if (share.onAction(a)) return;
+      else if (a === 'mock-filter') {
         S.filter = btn.dataset.v;
         ctx.render();
       } else if (a === 'mock-retry-wrong') retryWrong();
