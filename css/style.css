@@ -1077,6 +1077,30 @@ body.in-quiz .view {
   color: #fff;
 }
 
+/* ボタンの横のキーの名前（パソコンのキー操作。設計書 24）。スマホ（タッチ）では出さない＝見た目はそのまま */
+.keyname {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .keyname {
+    display: inline-block;
+    flex: none;
+    padding: 1px 6px;
+    border: 1px solid currentColor;
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    opacity: 0.7;
+  }
+
+  .flag-btn .keyname {
+    margin-left: 2px;
+  }
+}
+
 /* ---- 練習の結果 ---- */
 
 .result-card {

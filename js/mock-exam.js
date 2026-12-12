@@ -23,12 +23,13 @@ import {
 } from './mock.js';
 import { newerProgress } from './mock-sync.js';
 import { effectiveValues, loadMockConfig } from './mock-config.js';
-import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
+import { isAnswered, optionOrder, toggleChoice } from './grade.js';
 import { dateTimeText, esc, num, pct } from './format.js';
 import { icon } from './icons.js';
 import { closeAllDialogs, closeSheet, confirmDialog, openSheet, sheetHead, toast } from './ui.js';
 import { choicesHtml, explainHtml, metaHtml, reviewChoicesHtml, stemHtml, writtenHtml } from './q-view.js';
 import { createResultShare, exportButtonHtml } from './result-share.js';
+import { KEY_LABELS, keyHint, mockKey } from './keys.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 /** 途中保存を書く間隔（秒）。答え・印・移動のたびにも書く */
@@ -223,7 +224,7 @@ export function createMockExam(ctx) {
         <article class="q-card" data-qid="${esc(qid)}">
           <div class="mock-qhead">
             <p class="mock-qno"><b>Q${p.idx + 1}</b><span>／${total}</span></p>
-            <button type="button" class="btn btn-sm flag-btn" data-action="mock-flag" aria-pressed="${flagged}">${icon('flag')}見直し</button>
+            <button type="button" class="btn btn-sm flag-btn" data-action="mock-flag" aria-pressed="${flagged}">${icon('flag')}見直し${keyHint(KEY_LABELS.flag)}</button>
           </div>
           ${metaHtml(q, { pack: S.pack })}
           ${stemHtml(q)}
@@ -232,11 +233,11 @@ export function createMockExam(ctx) {
         <button type="button" class="btn btn-block mock-list-btn" data-action="mock-palette">${icon('grid')}問題一覧<small>回答済み ${num(answered)}／${num(total)}・見直し ${num(p.flags.length)}</small></button>
       </div>
       <div class="quiz-actions">
-        <button type="button" class="btn btn-side" data-action="mock-prev" ${p.idx === 0 ? 'aria-disabled="true"' : ''}>${icon('chevron-left')}前へ</button>
+        <button type="button" class="btn btn-side" data-action="mock-prev" ${p.idx === 0 ? 'aria-disabled="true"' : ''}>${icon('chevron-left')}前へ${keyHint(KEY_LABELS.prev)}</button>
         ${
           last
-            ? `<button type="button" class="btn btn-primary" data-action="mock-finish">${icon('check')}採点する</button>`
-            : `<button type="button" class="btn btn-primary" data-action="mock-next">次へ${icon('chevron-right')}</button>`
+            ? `<button type="button" class="btn btn-primary" data-action="mock-finish">${icon('check')}採点する${keyHint(KEY_LABELS.next)}</button>`
+            : `<button type="button" class="btn btn-primary" data-action="mock-next">次へ${keyHint(KEY_LABELS.next)}${icon('chevron-right')}</button>`
         }
       </div>`;
   }
@@ -551,30 +552,29 @@ export function createMockExam(ctx) {
     persist();
   }
 
+  /** 入力欄・ボタンなど、Enter を自分で処理するもの（下のボタンの段の外のボタンは、Enter でそのボタンを押す） */
+  const ownsEnter = (t) => !!t.closest?.('button, summary, a, select') && !t.closest('.quiz-actions');
+
+  /** パソコンのキー操作（対応表は js/keys.js。ここは、返ってきた操作に今のボタンの処理を呼ぶだけ） */
   function onKeydown(e) {
-    if (!S || S.mode !== 'exam' || S.finishing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
-    if (e.target.tagName === 'INPUT') {
-      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        e.target.blur();
-      }
-      return;
-    }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      go(S.p.idx + (e.key === 'ArrowLeft' ? -1 : 1));
-      return;
-    }
-    const k = e.key.length === 1 ? e.key.toUpperCase() : '';
-    const pos = k ? LETTERS.indexOf(k) : -1;
-    if (pos < 0) return;
+    if (!S || S.mode !== 'exam' || S.finishing || S.dropped || document.querySelector('dialog[open]')) return;
     const { qid, q } = current();
-    if (q.k === 'w') return;
     const order = S.p.orders[qid] || [];
-    if (pos < order.length) {
-      e.preventDefault();
-      pick(order[pos]);
-    }
+    const act = mockKey(e, {
+      inInput: /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName),
+      coarse: !!coarse(),
+      optionCount: q.k === 'w' ? 0 : order.length,
+      first: S.p.idx === 0,
+      last: S.p.idx === S.p.qids.length - 1,
+    });
+    if (!act || (e.key === 'Enter' && ownsEnter(e.target))) return;
+    e.preventDefault(); // Enter・矢印：フォーカスのあるボタンのクリック・スクロールと二重に動かない
+    if (act === 'blur') e.target.blur?.();
+    else if (act === 'prev') go(S.p.idx - 1);
+    else if (act === 'next') go(S.p.idx + 1);
+    else if (act === 'finish') askFinish();
+    else if (act === 'flag') toggleFlag();
+    else if (act.startsWith('pick:')) pick(order[Number(act.slice(5))]);
   }
 
   function onFocusIn(e) {

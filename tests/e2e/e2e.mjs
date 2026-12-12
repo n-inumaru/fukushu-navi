@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.13.0', `${label}：形式 study-navi-result・版1・アプリ 0.13.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.14.0', `${label}：形式 study-navi-result・版1・アプリ 0.14.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -1916,6 +1916,332 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await cp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 0);
   ok((await cfgStore()) === null, '模試の設定（localStorage）が消えた');
   await cc.close();
+}
+
+// ---------------------------------------------------------------
+// キー操作（パソコン。設計書 24 フェーズ3）：Ctrl+Enter＝答え合わせ・Enter／→＝次へ・←＝前へ・0＝わからない・1＝自信あり・2＝あやふや、
+// 模試は Enter＝次へ・R＝見直しの印。押せない状態では何も起きない・長押し（repeat）は1回だけ・ボタンにフォーカスがあっても二重に動かない・
+// 記述の入力欄では Enter 単独は何もしない（Ctrl+Enter で答え合わせ・Esc で閉じる）。ボタンの横のキーの名前はパソコン（hover＋fine）だけ
+{
+  const KEYS_PACK = {
+    format: 1,
+    id: 'keys',
+    title: 'キー操作用パック（架空）',
+    version: '1',
+    exam: { title: 'テスト', areas: [['1', '分野']], topics: { '1.1': '小分類' } },
+    sets: [
+      {
+        name: 'セットK',
+        qs: [
+          { id: 'keys:1', t: '1.1', k: 's', q: '1つ目。正しいのはどれか。', o: ['正しい', '誤り1', '誤り2', '誤り3'], a: [0], e: '1つ目が正しい。' },
+          { id: 'keys:2', t: '1.1', k: 'w', q: '2つ目。半角で abc と答えよ。', a: ['abc'], e: 'abc。' },
+          { id: 'keys:3', t: '1.1', k: 's', q: '3つ目。正しいのはどれか。', o: ['あ', 'い', 'う', 'え'], a: [3], fix: true, e: '4つ目が正しい。' },
+          { id: 'keys:4', t: '1.1', k: 's', q: '4つ目。正しいのはどれか。', o: ['あ', 'い', 'う', 'え'], a: [1], fix: true, e: '2つ目が正しい。' },
+          { id: 'keys:5', t: '1.1', k: 's', q: '5つ目。正しいのはどれか。', o: ['あ', 'い', 'う', 'え'], a: [2], fix: true, e: '3つ目が正しい。' },
+        ],
+      },
+    ],
+  };
+  const PACK_FILE = { name: 'keys.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(KEYS_PACK)) };
+  // 今日の復習用の、小さな別のパック（練習・模試の記録とぶつからないように）
+  const TODAY_PACK = {
+    ...KEYS_PACK,
+    id: 'keysb',
+    title: 'キー操作用パック2（架空）',
+    sets: [{ name: 'セットL', qs: [1, 2].map((i) => ({ id: `keysb:${i}`, t: '1.1', k: 's', q: `今日の${i}つ目。正しいのはどれか。`, o: ['正しい', '誤り1', '誤り2', '誤り3'], a: [0], e: '1つ目が正しい。' })) }],
+  };
+  const TODAY_FILE = { name: 'keysb.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(TODAY_PACK)) };
+  const kc = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' }); // パソコン（マウス）
+  const kp = await kc.newPage();
+  await kp.clock.setFixedTime(NOW);
+  watch(kp, '(keys)');
+  const t = (sel) => text(sel, kp);
+  const cnt = () => t('.quiz-count');
+  const qidNow = () => kp.getAttribute('.q-card', 'data-qid');
+  const attOf = async (qid) => (await idb('attempts', kp)).filter((a) => a.qid === qid);
+  const srsOfK = async (qid) => (await idb('srs', kp)).find((s) => s.qid === qid);
+  const press = (k) => kp.keyboard.press(k);
+  /** いまの問題の選択肢のうち、元の番号 j の表示の記号（小文字） */
+  const letterOf = async (j) => {
+    const order = await kp.locator('.choices .choice').evaluateAll((els) => els.map((e) => Number(e.dataset.ch)));
+    return 'abcdefghij'[order.indexOf(j)];
+  };
+  const snap = async () => ({
+    c: await cnt(),
+    e: await kp.locator('.explain').count(),
+    f: await kp.evaluate(() => document.activeElement?.id || document.activeElement?.tagName),
+    a: (await idb('attempts', kp)).length,
+  });
+  /** キーを押しても何も起きない（画面の問題・答え合わせの有無・フォーカス・記録の数が同じ） */
+  const noChange = async (label, fn) => {
+    const b = await snap();
+    await fn();
+    await kp.waitForTimeout(250);
+    const a = await snap();
+    ok(JSON.stringify(a) === JSON.stringify(b), `${label}：何も起きない（${b.c}）`);
+  };
+  const waitCount = (c) => kp.waitForFunction((x) => document.querySelector('.quiz-count')?.innerText === x, c);
+  const modalYes = (yes) => answer(yes, kp);
+
+  step('キー操作：パソコンの幅で、ボタンの横にキーの名前が出る（今日の復習でも）');
+  await kp.goto(BASE);
+  await kp.waitForSelector('#app:not([hidden]) .view .empty');
+  await kp.click('[data-tab="settings"]');
+  await kp.setInputFiles('#pack-file', TODAY_FILE);
+  await answer(true, kp);
+  ok(await kp.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches), 'このブラウザはパソコン扱い（hover: hover・pointer: fine）');
+  await kp.click('[data-tab="today"]');
+  await kp.waitForSelector('[data-action="today-start"]');
+  await kp.click('[data-action="today-start"]');
+  await kp.waitForSelector('.quiz');
+  ok((await cnt()) === '1 / 2', '今日の復習 1 / 2');
+  const bar0 = await t('.quiz-actions');
+  ok(bar0.includes('わからない') && bar0.includes('0') && bar0.includes('答え合わせ') && bar0.includes('Ctrl+Enter'), `答える前：「わからない 0」「答え合わせ Ctrl+Enter」（${bar0.replace(/\s+/g, ' ')}）`);
+  ok((await kp.locator('.quiz-actions [data-action="prev"]').count()) === 0, '最初の問題には「前へ」がない');
+  ok(await kp.locator('.quiz-actions .keyname').first().isVisible(), 'キーの名前が見える');
+  await shot('keys-desktop-before', false, kp);
+
+  step('キー操作：今日の復習で 答え合わせ → 1（自信あり）→ ← で戻る → 2（切り替え）→ Enter');
+  const tq1 = await qidNow();
+  const tQ = (await idb('questions', kp)).find((x) => x.qid === tq1);
+  if (tQ.k === 'w') await kp.fill('#written', tQ.a[0]);
+  else await press(await letterOf(tQ.a[0]));
+  await press('Control+Enter');
+  await kp.waitForSelector('.explain');
+  ok((await t('.verdict')).includes('正解'), `今日：Ctrl+Enter で答え合わせ（${tq1}）`);
+  const bar1 = await t('.quiz-actions');
+  ok(bar1.includes('あやふや') && bar1.includes('自信あり') && bar1.includes('2') && bar1.includes('1'), '正解のあと：「あやふや 2」「自信あり 1」');
+  await press('1');
+  await waitCount('2 / 2');
+  ok((await attOf(tq1))[0].conf === 'sure', '今日：1 で自信あり（次の問題へ）');
+  await press('ArrowLeft');
+  await waitCount('1 / 2');
+  ok((await kp.getAttribute('.conf-switch [data-v="sure"]', 'aria-pressed')) === 'true', '今日：← で戻ると、自信ありが選ばれた状態');
+  await press('2');
+  await kp.waitForFunction(() => document.querySelector('.conf-switch [data-v="unsure"]')?.getAttribute('aria-pressed') === 'true');
+  ok((await cnt()) === '1 / 2' && (await attOf(tq1))[0].conf === 'unsure', '今日：2 で切り替え（その場に留まる・記録も変わる）');
+  await press('Enter');
+  await waitCount('2 / 2');
+  ok(true, '今日：Enter で次へ');
+  await kp.click('[data-action="quiz-exit"]');
+  await kp.waitForSelector('.today-goal');
+  await kp.click('[data-tab="settings"]');
+  await kp.setInputFiles('#pack-file', PACK_FILE);
+  await answer(true, kp);
+
+  step('キー操作：練習で A〜J → Ctrl+Enter → 1 → ← → 2（留まる）→ Enter。押せない状態では何も起きない');
+  await kp.click('[data-tab="questions"]');
+  await kp.waitForSelector('.pack-card[data-id="keys"]');
+  await kp.click('.pack-card[data-id="keys"]');
+  await kp.waitForSelector('[data-action="start"][data-scope="all"]');
+  await kp.click('[data-action="start"][data-scope="all"]');
+  await kp.waitForSelector('.quiz');
+  ok((await cnt()) === '1 / 5' && (await qidNow()) === 'keys:1', '練習 1 / 5（keys:1）');
+  await noChange('答える前の Enter', () => press('Enter'));
+  await noChange('答える前の →', () => press('ArrowRight'));
+  await noChange('答えを選ぶ前の Ctrl+Enter', () => press('Control+Enter'));
+  await noChange('答える前の 1（自信）', () => press('1'));
+  await noChange('最初の問題の ←', () => press('ArrowLeft'));
+  await press(await letterOf(0));
+  ok((await kp.getAttribute('.choices [data-ch="0"]', 'aria-pressed')) === 'true', '記号のキーで選べる（今までどおり）');
+  await noChange('4択で E', () => press('e'));
+  await press('Control+Enter');
+  await kp.waitForSelector('.explain');
+  ok((await t('.verdict')).includes('正解') && (await attOf('keys:1')).length === 1, '選択問題も Ctrl+Enter で答え合わせ');
+  await noChange('答え合わせのあとの Ctrl+Enter', () => press('Control+Enter'));
+  await noChange('答え合わせのあとの記号（選び直せない）', () => press('b'));
+  await noChange('自信待ちの Enter', () => press('Enter'));
+  await noChange('自信待ちの →', () => press('ArrowRight'));
+  await noChange('自信待ちの 0（わからない）', () => press('0'));
+  await press('1');
+  await waitCount('2 / 5');
+  const a1 = (await attOf('keys:1'))[0];
+  ok(a1.conf === 'sure' && a1.confAt > 0 && (await srsOfK('keys:1')).due === '2026-12-06', '1 で自信あり → 次の問題へ（記録の conf・間隔反復は 12/6）');
+  await press('ArrowLeft');
+  await waitCount('1 / 5');
+  ok((await kp.getAttribute('.conf-switch [data-v="sure"]', 'aria-pressed')) === 'true', '← で前へ：自信ありが選ばれた状態');
+  await noChange('同じ自信（1）をもう一度', () => press('1'));
+  await press('2');
+  await kp.waitForFunction(() => document.querySelector('.conf-switch [data-v="unsure"]')?.getAttribute('aria-pressed') === 'true');
+  const a1b = (await attOf('keys:1'))[0];
+  ok((await cnt()) === '1 / 5' && a1b.conf === 'unsure' && a1b.confAt > a1.confAt && (await srsOfK('keys:1')).due === '2026-12-04', '2 でその場で切り替え（記録の conf・confAt・間隔反復は 12/4）');
+  await shot('keys-desktop-switch', false, kp);
+  await press('Enter');
+  await waitCount('2 / 5');
+  ok((await qidNow()) === 'keys:2', 'Enter で次へ（keys:2）');
+
+  step('キー操作：記述問題の入力欄（← → 0 1 2 は文字・Enter 単独は何もしない・Ctrl+Enter で答え合わせ・Esc で閉じる）');
+  ok((await kp.evaluate(() => document.activeElement?.id)) !== 'written', '入力欄に自動でフォーカスしない');
+  await kp.focus('#written');
+  await kp.keyboard.type('0120');
+  ok((await kp.inputValue('#written')) === '0120' && (await cnt()) === '2 / 5' && (await kp.locator('.explain').count()) === 0, '入力欄の 0・1・2 は文字（わからない・自信にならない）');
+  await press('ArrowLeft');
+  await press('ArrowRight');
+  ok((await cnt()) === '2 / 5', '入力欄の ← → はカーソル移動（前の問題へ戻らない）');
+  await noChange('入力欄の Enter 単独（入力欄も閉じない）', () => press('Enter'));
+  ok((await kp.evaluate(() => document.activeElement?.id)) === 'written', '入力欄にフォーカスが残る');
+  await noChange('変換確定の Enter（Ctrl つき）', () => kp.evaluate(() => document.getElementById('written').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }))));
+  await noChange('変換確定の Enter', () => kp.evaluate(() => document.getElementById('written').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }))));
+  await kp.fill('#written', '');
+  await noChange('入力欄が空のときの Ctrl+Enter', () => press('Control+Enter'));
+  await press('Escape');
+  ok((await kp.evaluate(() => document.activeElement?.id)) !== 'written', 'Esc で入力欄を閉じる');
+  await kp.fill('#written', 'abc');
+  await press('Control+Enter');
+  await kp.waitForSelector('.explain');
+  ok((await t('.verdict')).includes('正解') && (await attOf('keys:2')).length === 1, '入力欄の中の Ctrl+Enter で答え合わせ');
+  await press('1');
+  await waitCount('3 / 5');
+
+  step('キー操作：0＝わからない・Enter の長押しは1問だけ・ボタンにフォーカスがあっても二重に進まない・最後の Enter＝結果を見る');
+  ok((await qidNow()) === 'keys:3', 'keys:3');
+  await press('0');
+  await kp.waitForSelector('.explain');
+  ok((await t('.verdict')).includes('不正解') && (await attOf('keys:3'))[0].result === 'ng', '0 でわからない（不正解にして解説）');
+  await noChange('わからないのあとの 0', () => press('0'));
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.up('Enter');
+  await kp.waitForTimeout(300);
+  ok((await cnt()) === '4 / 5', 'Enter を押しっぱなしにしても、進むのは1問だけ（4 / 5）');
+  await press('a'); // keys:4 の正解は B。A を選んで外す
+  await press('Control+Enter');
+  await kp.waitForSelector('.explain');
+  ok((await t('.verdict')).includes('不正解'), 'keys:4：不正解');
+  await kp.focus('[data-action="next"]');
+  await press('Enter');
+  await waitCount('5 / 5');
+  await kp.waitForTimeout(300);
+  ok((await cnt()) === '5 / 5' && (await kp.locator('.result-card').count()) === 0, '「次へ」にフォーカスがあるときの Enter：1問だけ進む（二重に進まない）');
+  await press('d');
+  await press('Control+Enter');
+  await kp.waitForSelector('.explain');
+  ok((await t('[data-action="next"]')).includes('結果を見る'), '最後の問題：ボタンは「結果を見る」');
+  await press('Enter');
+  await kp.waitForSelector('.result-card');
+  ok((await kp.locator('.result-score').innerText()).replace(/\s/g, '') === '2／5問正解', '最後の問題の Enter で結果の画面（2／5問正解）');
+  await noChange('結果の画面の Enter', () => press('Enter'));
+  await kp.click('[data-action="to-list"]');
+  await kp.waitForSelector('.pack-card, .row-btn');
+
+  step('キー操作：模試で Enter＝次へ・R＝見直しの印・← →・最後の Enter＝採点の確認。0・1・2・Ctrl+Enter は効かない');
+  await kp.click('[data-tab="mock"]');
+  await kp.waitForSelector('.row-btn[data-action="open-set"][data-pack="keys"]');
+  await kp.click('.row-btn[data-action="open-set"][data-pack="keys"][data-set="セットK"]');
+  await kp.waitForSelector('[data-action="mock-start"]');
+  await kp.click('[data-action="mock-start"]');
+  await kp.waitForSelector('.mock-exam');
+  const qno = async () => (await t('.mock-qno')).replace(/\s/g, '');
+  const mockNoChange = async (label, fn) => {
+    const b = [await qno(), await kp.locator('.choices [aria-pressed="true"]').count(), await kp.getAttribute('[data-action="mock-flag"]', 'aria-pressed'), await kp.locator('dialog[open]').count()].join();
+    await fn();
+    await kp.waitForTimeout(250);
+    const a = [await qno(), await kp.locator('.choices [aria-pressed="true"]').count(), await kp.getAttribute('[data-action="mock-flag"]', 'aria-pressed'), await kp.locator('dialog[open]').count()].join();
+    ok(a === b, `${label}：何も起きない（${b}）`);
+  };
+  ok((await t('[data-action="mock-next"]')).includes('Enter') && (await t('[data-action="mock-flag"]')).includes('R') && (await t('[data-action="mock-prev"]')).includes('←'), '模試のボタンの横：「次へ Enter」「見直し R」「前へ ←」');
+  ok(await kp.locator('[data-action="mock-next"] .keyname').isVisible(), '模試でもキーの名前が見える');
+  await shot('keys-desktop-mock', false, kp);
+  const mq1 = (await idb('questions', kp)).find((x) => x.qid === 'keys:1');
+  const order1 = await kp.locator('.choices .choice').evaluateAll((els) => els.map((e) => Number(e.dataset.ch)));
+  await press('abcdefghij'[order1.indexOf(mq1.a[0])]);
+  ok((await kp.getAttribute('.choices [data-ch="0"]', 'aria-pressed')) === 'true', '模試：記号のキーで選べる（今までどおり）');
+  await mockNoChange('模試の 0', () => press('0'));
+  await mockNoChange('模試の 1', () => press('1'));
+  await mockNoChange('模試の 2', () => press('2'));
+  await mockNoChange('模試の Ctrl+Enter', () => press('Control+Enter'));
+  await mockNoChange('最初の問題の ←', () => press('ArrowLeft'));
+  await press('r');
+  await kp.waitForFunction(() => document.querySelector('[data-action="mock-flag"]').getAttribute('aria-pressed') === 'true');
+  ok(true, 'R で見直しの印');
+  await press('R');
+  await kp.waitForFunction(() => document.querySelector('[data-action="mock-flag"]').getAttribute('aria-pressed') === 'false');
+  await press('r');
+  await kp.waitForFunction(() => document.querySelector('[data-action="mock-flag"]').getAttribute('aria-pressed') === 'true');
+  ok(true, 'もう一度 R で外れる・また R でつく');
+  await press('Enter');
+  await kp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok(true, 'Enter で次の問題（Q2）');
+  await press('ArrowLeft');
+  await kp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q1'));
+  await press('ArrowRight');
+  await kp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok(true, '← で前へ・→ で次へ');
+  // Q2 は記述：入力欄の中は文字・Enter 単独は何もしない・Esc で閉じる
+  await kp.focus('#written');
+  await kp.keyboard.type('r0');
+  ok((await kp.inputValue('#written')) === 'r0' && (await kp.getAttribute('[data-action="mock-flag"]', 'aria-pressed')) === 'false', '模試の入力欄の R・0 は文字（見直しの印はつかない）');
+  await mockNoChange('模試の入力欄の Enter 単独', () => press('Enter'));
+  await mockNoChange('模試の入力欄の →', () => press('ArrowRight'));
+  ok((await kp.evaluate(() => document.activeElement?.id)) === 'written', '入力欄にフォーカスが残る');
+  await press('Escape');
+  ok((await kp.evaluate(() => document.activeElement?.id)) !== 'written', 'Esc で入力欄を閉じる');
+  await press('Enter');
+  await kp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q3'));
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.down('Enter');
+  await kp.keyboard.up('Enter');
+  await kp.waitForTimeout(300);
+  ok((await qno()) === 'Q4／5', '模試：Enter の長押しは1問だけ（Q4）');
+  await press('Enter');
+  await kp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q5'));
+  ok((await t('[data-action="mock-finish"]')).includes('採点する') && (await t('[data-action="mock-finish"]')).includes('Enter'), '最後の問題：「採点する Enter」');
+  await mockNoChange('最後の問題の →', () => press('ArrowRight'));
+  await press('Enter');
+  await modalOpen(kp);
+  ok((await t('#modal')).includes('採点しますか'), '最後の問題の Enter：採点の確認が出る');
+  await modalYes(false);
+  ok((await qno()) === 'Q5／5' && (await kp.locator('.mock-result').count()) === 0, '「解き続ける」：まだ解いている');
+  await press('Enter');
+  await modalYes(true);
+  await kp.waitForSelector('.mock-result');
+  ok(true, '確認で「採点する」→ 結果の画面');
+  const kRun = (await idb('runs', kp)).filter((r) => r.mode === 'mock' && r.packId === 'keys');
+  ok(kRun.length === 1 && kRun[0].total === 5, '模試の回を保存（5問）');
+  await kp.click('.quiz-bar [data-action="mock-exit"]');
+  await kp.waitForSelector('[data-action="mock-result"]');
+  await kc.close();
+
+  step('キー操作：スマホ（タッチ）の幅では、キーの名前が出ない・入力欄の Enter は今までどおりキーボードを閉じる');
+  const mc = await browser.newContext(DEVICE);
+  const mph = await mc.newPage();
+  await mph.clock.setFixedTime(NOW);
+  watch(mph, '(keys-phone)');
+  await mph.goto(BASE);
+  await mph.waitForSelector('#app:not([hidden]) .view .empty');
+  await mph.click('[data-tab="settings"]');
+  await mph.setInputFiles('#pack-file', PACK_FILE);
+  await answer(true, mph);
+  ok(!(await mph.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)) && (await mph.evaluate(() => matchMedia('(pointer: coarse)').matches)), 'スマホ扱い（pointer: coarse）');
+  await mph.click('[data-tab="questions"]');
+  await mph.click('.pack-card[data-id="keys"]');
+  await mph.waitForSelector('[data-action="start"][data-scope="all"]');
+  await mph.click('[data-action="start"][data-scope="all"]');
+  await mph.waitForSelector('.quiz');
+  const hid = await mph.evaluate(() => [...document.querySelectorAll('.quiz-actions .keyname')].map((e) => getComputedStyle(e).display));
+  ok(hid.length > 0 && hid.every((d) => d === 'none'), `練習：キーの名前は出ない（display: ${hid.join(',')}）`);
+  ok(!(await text('.quiz-actions', mph)).includes('Ctrl'), '練習：ボタンの文字にキーの名前が入らない');
+  await auditOk('練習（キーの名前を足したあとのスマホ）', mph);
+  await noSideScroll('練習（スマホ）', mph);
+  await mph.click('[data-action="quiz-exit"]');
+  await mph.waitForSelector('.row-btn');
+  await mph.click('[data-tab="mock"]');
+  await mph.waitForSelector('.row-btn[data-action="open-set"][data-pack="keys"]');
+  await mph.click('.row-btn[data-action="open-set"][data-pack="keys"][data-set="セットK"]');
+  await mph.click('[data-action="mock-start"]');
+  await mph.waitForSelector('.mock-exam');
+  const hid2 = await mph.evaluate(() => [...document.querySelectorAll('.mock-exam .keyname, .quiz-actions .keyname')].map((e) => getComputedStyle(e).display));
+  ok(hid2.length >= 3 && hid2.every((d) => d === 'none'), `模試：キーの名前は出ない（${hid2.length}個とも display: none）`);
+  await auditOk('模試（キーの名前を足したあとのスマホ）', mph);
+  await mph.click('[data-action="mock-next"]');
+  await mph.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  await mph.fill('#written', 'ab');
+  await mph.focus('#written');
+  await mph.keyboard.press('Enter');
+  ok((await mph.evaluate(() => document.activeElement?.id)) !== 'written' && (await mph.locator('.mock-qno').innerText()).startsWith('Q2'), 'スマホ：入力欄の Enter はキーボードを閉じるだけ');
+  await mc.close();
 }
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');

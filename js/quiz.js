@@ -4,13 +4,14 @@
 // 採点・記録・次の状態の計算は js/grade.js・js/practice.js・js/today.js を呼ぶだけ
 
 import { changeConf, practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary } from './practice.js';
-import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
+import { isAnswered, optionOrder, toggleChoice } from './grade.js';
 import { esc, num } from './format.js';
 import { choicesHtml, explainHtml, metaHtml, stemHtml, writtenHtml } from './q-view.js';
 import { icon } from './icons.js';
 import { closeSheet, toast } from './ui.js';
 import { reviewRun } from './today.js';
 import { createResultShare, exportButtonHtml } from './result-share.js';
+import { KEY_LABELS, keyHint, quizKey } from './keys.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 
@@ -135,13 +136,13 @@ export function createQuiz(ctx) {
 
   function actionsHtml(q, ans, chk) {
     // 前の問題へ戻るボタン（誤タップで進んだときに、解説を読み直せる。答えた問題は直せない）
-    const back = S.idx > 0 ? `<button type="button" class="btn btn-side" data-action="prev">${icon('chevron-left')}前へ</button>` : '';
+    const back = S.idx > 0 ? `<button type="button" class="btn btn-side" data-action="prev">${icon('chevron-left')}前へ${keyHint(KEY_LABELS.prev)}</button>` : '';
     if (!chk) {
       return `
         <div class="quiz-actions">
           ${back}
-          <button type="button" class="btn btn-ghost" data-action="dont-know">わからない</button>
-          <button type="button" class="btn btn-primary" data-action="check" ${isAnswered(q, ans) ? '' : 'aria-disabled="true"'}>答え合わせ</button>
+          <button type="button" class="btn btn-ghost" data-action="dont-know">わからない${keyHint(KEY_LABELS.dontKnow)}</button>
+          <button type="button" class="btn btn-primary" data-action="check" ${isAnswered(q, ans) ? '' : 'aria-disabled="true"'}>答え合わせ${keyHint(KEY_LABELS.check)}</button>
         </div>`;
     }
     if (chk.result === 'ok' && !chk.conf) {
@@ -149,8 +150,8 @@ export function createQuiz(ctx) {
         <div class="quiz-actions has-prompt">
           <p class="quiz-prompt">正解！ 自信はありましたか？</p>
           ${back}
-          <button type="button" class="btn" data-action="conf" data-v="unsure">あやふや</button>
-          <button type="button" class="btn btn-primary" data-action="conf" data-v="sure">自信あり</button>
+          <button type="button" class="btn" data-action="conf" data-v="unsure">あやふや${keyHint(KEY_LABELS.unsure)}</button>
+          <button type="button" class="btn btn-primary" data-action="conf" data-v="sure">自信あり${keyHint(KEY_LABELS.sure)}</button>
         </div>`;
     }
     const last = S.idx === S.qids.length - 1;
@@ -159,15 +160,15 @@ export function createQuiz(ctx) {
       chk.result === 'ok'
         ? `<p class="quiz-prompt">自信：${chk.conf === 'sure' ? '自信あり' : 'あやふや'}（押すと切り替え）</p>
         <div class="conf-switch">
-          <button type="button" class="btn" data-action="conf" data-v="unsure" aria-pressed="${chk.conf === 'unsure'}">あやふや</button>
-          <button type="button" class="btn" data-action="conf" data-v="sure" aria-pressed="${chk.conf === 'sure'}">自信あり</button>
+          <button type="button" class="btn" data-action="conf" data-v="unsure" aria-pressed="${chk.conf === 'unsure'}">あやふや${keyHint(KEY_LABELS.unsure)}</button>
+          <button type="button" class="btn" data-action="conf" data-v="sure" aria-pressed="${chk.conf === 'sure'}">自信あり${keyHint(KEY_LABELS.sure)}</button>
         </div>`
         : '';
     return `
       <div class="quiz-actions${confNote ? ' has-prompt' : ''}">
         ${confNote}
         ${back}
-        <button type="button" class="btn btn-primary" data-action="next">${last ? '結果を見る' : '次へ'}${icon('chevron-right')}</button>
+        <button type="button" class="btn btn-primary" data-action="next">${last ? '結果を見る' : '次へ'}${keyHint(KEY_LABELS.next)}${icon('chevron-right')}</button>
       </div>`;
   }
 
@@ -388,27 +389,35 @@ export function createQuiz(ctx) {
     }
   }
 
+  /** 入力欄・ボタンなど、Enter を自分で処理するもの（下のボタンの段の外のボタンは、Enter でそのボタンを押す） */
+  const ownsEnter = (t) => !!t.closest?.('button, summary, a, select') && !t.closest('.quiz-actions');
+
+  /** パソコンのキー操作（対応表は js/keys.js。ここは、返ってきた操作に今のボタンの処理を呼ぶだけ） */
   function onKeydown(e) {
-    if (!S || S.done || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
-    if (e.target.tagName === 'INPUT') {
-      // Enter はキーボードを閉じるだけ（答え合わせはボタンで。日本語の変換を確定する Enter では何もしない）
-      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        e.target.blur();
-      }
-      return;
-    }
-    // パソコン：A〜J のキーで選ぶ
-    const k = e.key.length === 1 ? e.key.toUpperCase() : '';
-    const p = k ? LETTERS.indexOf(k) : -1;
-    if (p < 0) return;
-    const { q } = current();
-    if (q.k === 'w') return;
-    const order = orderOf(q);
-    if (p < order.length) {
-      e.preventDefault();
-      pick(order[p]);
-    }
+    if (!S || S.done || S.busy || document.querySelector('dialog[open]')) return;
+    const { qid, q } = current();
+    const chk = S.checks.get(qid) || null;
+    const act = quizKey(e, {
+      inInput: /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName),
+      coarse: !!coarse(),
+      checked: !!chk,
+      result: chk?.result ?? null,
+      conf: chk?.conf ?? null,
+      answered: isAnswered(q, S.answers.get(qid)),
+      optionCount: q.k === 'w' ? 0 : q.o.length,
+      first: S.idx === 0,
+      last: S.idx === S.qids.length - 1,
+    });
+    if (!act || (e.key === 'Enter' && !e.ctrlKey && ownsEnter(e.target))) return;
+    e.preventDefault(); // Enter・矢印：フォーカスのあるボタンのクリック・スクロールと二重に動かない
+    if (act === 'blur') e.target.blur?.();
+    else if (act === 'check') check(false);
+    else if (act === 'dont-know') check(true);
+    else if (act === 'conf-sure') setConf('sure');
+    else if (act === 'conf-unsure') setConf('unsure');
+    else if (act === 'prev') prev();
+    else if (act === 'next') next();
+    else if (act.startsWith('pick:')) pick(orderOf(q)[Number(act.slice(5))]);
   }
 
   /** スマホ：入力欄を選んだら、キーボードと下のボタンに隠れない高さまで上げておく（問題文は上に少し見える） */
