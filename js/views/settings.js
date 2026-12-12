@@ -1,4 +1,4 @@
-// 「設定」タブ：1日の目標・1日の区切りの時刻、PC とスマホの同期（設計書 21）、問題パック（取り込み・一覧・削除）、模試の結果 CSV の取り込み、
+// 「設定」タブ：1日の目標・1日の区切りの時刻、PC とスマホの同期（設計書 21）、今夜のパック（設計書 26）、問題パック（取り込み・一覧・削除）、模試の結果 CSV の取り込み、
 // バックアップ（書き出し・読み込み）、テーマ、このアプリについて
 
 import { deletePack, packFootprint } from '../packs.js';
@@ -112,6 +112,7 @@ export function createSettingsView(ctx) {
           </label>
         </section>
         ${syncHtml()}
+        ${tonightHtml()}
         <section class="set-sec">
           <h2 class="set-title">${icon('book')}問題パック</h2>
           <p class="set-text">問題パック（.json のファイル）を選んで取り込みます。同じパックをもう一度取り込むと「更新」になり、解いた記録はそのまま引き継ぎます。</p>
@@ -149,6 +150,7 @@ export function createSettingsView(ctx) {
           <ul class="set-list">
             <li>解いた記録・問題は、<strong>この端末の中だけ</strong>に保存します。外部には送りません。</li>
             <li>例外：「同期」をオンにしたときだけ、解いた記録と問題パックを<strong>あなたの Google ドライブのアプリ専用の場所</strong>に送ります。それ以外（ほかのサーバー・解析・広告）には送りません。</li>
+            <li>「今夜のパック」をオンにしたときだけ、あなたの Google ドライブの「DS ＞ 復習 ＞ 今夜のパック.json」を<strong>読みます</strong>（ほかのファイルは読みません。ドライブには何も書きません）。</li>
             <li>消えると困るので、ときどき「バックアップ」で書き出しておくと安心です。</li>
           </ul>
         </section>
@@ -212,6 +214,106 @@ export function createSettingsView(ctx) {
         <p class="hint">問題パックも同期します。1台で取り込む・更新する・削除すると、ほかの端末にも次の同期で反映されます（同じパックは版の新しい方になります）。</p>
         <button type="button" class="btn btn-danger btn-block mt-12" data-action="sync-disable">同期をオフにする</button>
       </section>`;
+  }
+
+  /** 今夜のパック（設計書 26）：オン／オフは端末ごと（バックアップ・同期には入れない） */
+  function tonightHtml() {
+    const v = ctx.tonight.view();
+    const head = `<h2 class="set-title">${icon('moon')}今夜のパック</h2>`;
+    if (!v) {
+      return `
+        <section class="set-sec" id="tonight-sec">
+          ${head}
+          <p class="set-text">毎晩 PC で作られる「今夜のパック」を、Google ドライブから自動で取り込みます（この端末だけの設定です）。</p>
+          <ul class="set-list">
+            <li>読むのは、あなたのドライブの<strong>「DS ＞ 復習 ＞ 今夜のパック.json」だけ</strong>です。ほかのファイルは探しません・読みません・書きません</li>
+            <li>オンにすると、Google の画面で「ドライブのファイルの表示」の許可を求めます（Google の仕組み上、許可の範囲はドライブ全体の読み取りになります）</li>
+            <li>今日タブを開いたときと同期のときに確かめて、ファイルが前回より新しいときだけ取り込みます。取り込んだ問題は、今日タブの「今夜のパック」から解けます</li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-block mt-12" data-action="tonight-enable" data-sync-self ${busy ? 'aria-disabled="true"' : ''}>${icon('moon')}Google でログインしてオンにする</button>
+        </section>`;
+    }
+    const s = v.state;
+    const r = s.lastResult;
+    const showLogin = v.needLogin || (r && (r.code === 'login' || r.code === 'denied'));
+    const errs = !v.running && r?.code === 'bad' && r.errors?.length ? `<ul class="modal-errors">${r.errors.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : '';
+    return `
+      <section class="set-sec" id="tonight-sec">
+        ${head}
+        <ul class="modal-list sync-info">
+          <li><span>アカウント</span><b>${esc(s.accountHint || '—')}</b></li>
+          <li><span>取り込んだセット</span><b id="tonight-set">${s.setName ? `${esc(s.setName)}（${num(s.count)}問）` : 'まだ'}</b></li>
+          <li><span>取り込んだ時刻</span><b>${s.importedAt ? esc(dateTimeText(s.importedAt)) : 'まだ'}</b></li>
+        </ul>
+        <p class="sync-result${v.error ? ' is-error' : ''}" id="tonight-result">${v.error ? icon('alert') : ''}<span>${esc(v.text)}${!v.running && r ? `<small>（${esc(dateTimeText(r.at))}に確認）</small>` : ''}</span></p>
+        ${errs}
+        <div class="btn-col">
+          ${showLogin ? `<button type="button" class="btn btn-primary btn-block" data-action="tonight-login" data-sync-self>${icon('moon')}ログイン</button>` : ''}
+          <button type="button" class="btn ${showLogin ? '' : 'btn-primary '}btn-block" data-action="tonight-check" data-sync-self ${v.running || busy ? 'aria-disabled="true"' : ''}>${icon('retry')}いま確かめる</button>
+        </div>
+        <p class="hint">読むのは「DS ＞ 復習 ＞ 今夜のパック.json」だけです。オフにすると、この端末はドライブを読みに行かなくなります（取り込んだ問題と解いた記録は残ります）。Google に与えた許可そのものを取り消すときは、Google アカウントの「サードパーティ製のアプリとサービス」から行えます。</p>
+        <button type="button" class="btn btn-danger btn-block mt-12" data-action="tonight-disable">今夜のパックをオフにする</button>
+      </section>`;
+  }
+
+  /** 今夜のパックの結果を知らせる（設定のボタンを押したときだけ） */
+  function tonightToast(r) {
+    if (!r) return;
+    if (r.code === 'ok') toast(`今夜のパックを取り込みました（${r.setName}・${r.count}問）`);
+    else if (r.code === 'same') toast('新しい今夜のパックはまだありません');
+  }
+
+  async function enableTonight() {
+    const yes = await confirmDialog({
+      title: '今夜のパックをオンにする',
+      html: `<p class="modal-text">次に Google のログインの画面が開きます。</p>
+        <p class="hint">「Google はこのアプリを確認していません」と出たら「続行」を、「Google ドライブのすべてのファイルの表示とダウンロード」の許可は「許可」を押してください（自分専用のテスト中のアプリのため）。アプリが読むのは「DS ＞ 復習 ＞ 今夜のパック.json」だけです。</p>`,
+      okLabel: 'ログインへ進む',
+    });
+    if (!yes) return;
+    busy = true;
+    ctx.render();
+    try {
+      const r = await ctx.tonight.enable();
+      await alertDialog({
+        title: '今夜のパックをオンにしました',
+        html: `<p class="modal-text">${esc(ctx.tonight.view()?.text || 'ログインしました。')}</p>
+          <p class="hint">これからは、今日タブを開いたときと同期のときに、新しい今夜のパックがないか確かめます。${r?.code === 'none' ? 'PC が今夜のパックを JSON で作るようになると、取り込めるようになります。' : ''}</p>`,
+      });
+    } catch (e) {
+      await syncFailed(e, '今夜のパックをオンにできませんでした');
+    } finally {
+      busy = false;
+      ctx.render();
+    }
+  }
+
+  async function tonightNow(login) {
+    if (busy || ctx.tonight.isRunning()) return;
+    busy = true;
+    const p = login ? ctx.tonight.login() : ctx.tonight.checkNow();
+    ctx.render();
+    try {
+      tonightToast(await p);
+    } catch (e) {
+      await syncFailed(e, login ? 'ログインできませんでした' : '確かめられませんでした');
+    } finally {
+      busy = false;
+      ctx.render();
+    }
+  }
+
+  async function disableTonight() {
+    const yes = await confirmDialog({
+      title: '今夜のパックをオフにしますか？',
+      html: `<p class="modal-text">取り込んだ問題と、解いた記録は消えません。</p>
+        <p class="hint">この端末は、ドライブの今夜のパックを読みに行かなくなります。この端末に保存していたアカウントの情報も消します。</p>`,
+      okLabel: 'オフにする',
+    });
+    if (!yes) return;
+    ctx.tonight.disable();
+    toast('今夜のパックをオフにしました');
+    ctx.render();
   }
 
   /** 端末の名前を聞く（入力欄に勝手にフォーカスしない。Enter はキーボードを閉じるだけ）。やめたら null */
@@ -312,6 +414,18 @@ export function createSettingsView(ctx) {
     switch (btn.dataset.action) {
       case 'sync-enable':
         if (!busy) await enableSync();
+        break;
+      case 'tonight-enable':
+        if (!busy) await enableTonight();
+        break;
+      case 'tonight-check':
+        await tonightNow(false);
+        break;
+      case 'tonight-login':
+        await tonightNow(true);
+        break;
+      case 'tonight-disable':
+        await disableTonight();
         break;
       case 'sync-now':
         await syncNow(false);

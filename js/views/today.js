@@ -1,19 +1,43 @@
 // 「今日」タブ：今日の達成（◯／目標）・連続日数・今日やること（復習＋新しい問題）、「始める」「10分で終わる分」。
 // 数えるのは js/today.js の todayPlan。ここでは並べるだけ。解くのは js/quiz.js の startQueue（記録の mode は 'review'）
+// 今夜のパック（設計書 26）：取り込んだ今夜のセットがあるときだけカードを出す（押すとそのセットだけを練習で）。開くたびに確かめる（オンのときだけ）
 
 import { todayPlan, SHORT_MINUTES } from '../today.js';
+import { tonightCard } from '../tonight.js';
 import { esc, num, dayText, dateTimeText } from '../format.js';
 import { icon } from '../icons.js';
 
 export function createTodayView(ctx) {
   let plan = null; // 最後に表示した計画（ボタンを押したときに、同じ並びで始める）
+  let tonight = null; // 最後に表示した今夜のパックのカード
 
   async function screen() {
     const [packs, questions, srs, attempts] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions'), ctx.db.getAll('srs'), ctx.db.getAll('attempts')]);
     packs.sort((a, b) => a.importedAt - b.importedAt || a.title.localeCompare(b.title, 'ja'));
     plan = todayPlan({ packs, questions, srs, attempts, goal: ctx.settings.dailyGoal, packFilter: ctx.settings.todayPack, dayStartHour: ctx.settings.dayStartHour, now: Date.now() });
+    tonight = tonightCard({ packs, questions, attempts });
+    ctx.tonight?.check('visible'); // 今日タブを開いたら、新しい今夜のパックがないか確かめる（オフ・30秒以内なら何もしない。待たない）
     const sync = syncStatus();
-    return { title: ctx.settings.appName, back: false, html: `${sync.alert}${plan.hasQuestions ? html(plan) : emptyHtml()}${sync.line}` };
+    return { title: ctx.settings.appName, back: false, html: `${sync.alert}${tonightAlert()}${plan.hasQuestions ? html(plan) : emptyHtml()}${sync.line}` };
+  }
+
+  /** 今夜のパックの取り込みで、見てほしいことがあるとき（オンで、エラーのときだけ）。押すと設定へ */
+  function tonightAlert() {
+    const v = ctx.tonight?.view();
+    if (!v?.error) return '';
+    return `<button type="button" class="sync-alert" data-goto="settings">${icon('alert')}<span>今夜のパック：${esc(v.text)}</span>${icon('chevron-right')}</button>`;
+  }
+
+  /** 今夜のパックのカード（取り込んだ今夜のセットがあるときだけ） */
+  function tonightHtml(t) {
+    if (!t) return '';
+    const left = t.count - t.solved;
+    return `
+      <section class="card today-tonight" id="tonight-card">
+        <h2 class="card-title">${icon('moon')}今夜のパック（${num(t.count)}問）</h2>
+        <p class="card-sub">${esc(t.setName)}・${left > 0 ? `まだ解いていない問題 ${num(left)}問` : '全部解きました'}</p>
+        <button type="button" class="btn btn-block${left > 0 ? ' btn-primary' : ''}" data-action="today-tonight">${icon('play')}${left > 0 ? '解く' : 'もう一度解く'}（${num(t.count)}問）</button>
+      </section>`;
   }
 
   /** 同期の小さな状態（オンのときだけ）。エラーのときだけ上に目立たせて出し、押すと設定へ */
@@ -27,6 +51,7 @@ export function createTodayView(ctx) {
 
   function emptyHtml() {
     return `
+      ${tonightHtml(tonight)}
       <div class="empty">
         <div class="empty-icon">${icon('sun')}</div>
         <h2>問題パックがありません</h2>
@@ -56,6 +81,7 @@ export function createTodayView(ctx) {
         <p class="today-note">${p.goalMet ? `${icon('check')}今日の目標を達成しました` : `目標まで あと${num(p.goal - p.done)}問`}</p>
       </section>
       ${filterHtml(p)}
+      ${tonightHtml(tonight)}
       ${p.items.length ? queueHtml(p) : p.goalMet ? metHtml(p) : restHtml(p)}
       ${p.next ? `<p class="hint today-next">次の復習：${esc(dayText(p.next.day))}（${num(p.next.count)}問）</p>` : ''}`;
   }
@@ -124,6 +150,10 @@ export function createTodayView(ctx) {
     if (a === 'today-pack') {
       ctx.setSettings({ todayPack: btn.dataset.id });
       await ctx.render();
+      return;
+    }
+    if (a === 'today-tonight') {
+      if (tonight) await ctx.startQuiz({ packId: tonight.packId, scope: { kind: 'set', name: tonight.setName } });
       return;
     }
     let items = null;

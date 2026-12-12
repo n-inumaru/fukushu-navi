@@ -2447,3 +2447,19 @@ body.in-quiz .toast {
   font-size: 13px;
   font-weight: 700;
 }
+
+/* 今日タブの「今夜のパック」カード（js/views/today.js。設計書 26） */
+.today-tonight .card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.today-tonight .card-title .icon {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.today-tonight .card-sub {
+  margin-bottom: 12px;
+}

@@ -1,4 +1,5 @@
-// 偽物の Google ドライブ（appDataFolder）と、偽物の Google のログイン（GSI）。単体テスト（drive.test.mjs）と e2e（tests/e2e/sync.mjs）で使う。
+// 偽物の Google ドライブ（appDataFolder と、今夜のパック＝設計書 26 用の「マイドライブ」）と、偽物の Google のログイン（GSI）。
+// 単体テスト（drive.test.mjs・tonight.test.mjs）と e2e（tests/e2e/sync.mjs・tonight.mjs）で使う。
 // 本物の Google には一切つながない。アカウントは架空（test@example.com）
 import { API, UPLOAD } from '../js/drive.js';
 
@@ -11,7 +12,8 @@ export const FAKE_EMAIL = 'test@example.com';
  * - offline = true で通信できない（fetch が投げる）。isValid(token) で使えるトークンを決める（既定：'tok-' で始まり、revoked にない）
  */
 export function createFakeDrive({ email = FAKE_EMAIL, pageSize = 1000 } = {}) {
-  const files = new Map(); // id → { id, name, modifiedTime, content }
+  const files = new Map(); // id → { id, name, modifiedTime, content }（appDataFolder）
+  const myFiles = new Map(); // id → { id, name, mimeType, parents, trashed, owned, modifiedTime, content }（マイドライブ。今夜のパック用）
   let seq = 0;
   let clock = Date.UTC(2026, 11, 1);
   const drive = {
@@ -34,6 +36,28 @@ export function createFakeDrive({ email = FAKE_EMAIL, pageSize = 1000 } = {}) {
       return id;
     },
     byName: (name) => [...files.values()].filter((f) => f.name === name),
+    myFiles,
+
+    /** マイドライブにフォルダー・ファイルを置く（今夜のパックのテスト）。id を返す */
+    putMy({ name, parent = null, folder = false, content = '', trashed = false, owned = true, modifiedTime, mimeType }) {
+      seq += 1;
+      clock += 1000;
+      const id = `m${String(seq).padStart(4, '0')}`;
+      myFiles.set(id, {
+        id, name, trashed, owned, content,
+        mimeType: mimeType ?? (folder ? FOLDER_MIME : 'application/json'),
+        parents: parent ? [parent] : ['root'],
+        modifiedTime: new Date(modifiedTime ?? clock).toISOString(),
+      });
+      return id;
+    },
+    /** マイドライブのファイルを書き換える（PC が毎晩上書きするのと同じ。id は変わらない） */
+    touchMy(id, content, modifiedTime) {
+      const f = myFiles.get(id);
+      clock += 1000;
+      f.content = content;
+      f.modifiedTime = new Date(modifiedTime ?? clock).toISOString();
+    },
     json: (name) => JSON.parse(drive.byName(name)[0].content),
 
     async handle({ method, url, headers = {}, body = '' }) {
@@ -49,6 +73,16 @@ export function createFakeDrive({ email = FAKE_EMAIL, pageSize = 1000 } = {}) {
         drive.failNext = 0;
         return out(s, { error: { code: s, message: 'fake error' } });
       }
+      if (method === 'GET' && path === `${API}/files` && u.searchParams.get('spaces') === 'drive') {
+        if (drive.hold) await drive.hold;
+        const match = parseQuery(u.searchParams.get('q') || '');
+        if (!match) return out(400, { error: { message: `q: ${u.searchParams.get('q')}` } });
+        const size = Math.min(1000, Number(u.searchParams.get('pageSize') || 100));
+        const fields = u.searchParams.get('fields') || '';
+        const keys = /files\(([^)]*)\)/.exec(fields)?.[1].split(',') ?? ['id'];
+        const hit = [...myFiles.values()].filter(match).slice(0, size).map((f) => Object.fromEntries(keys.map((k) => [k, k === 'size' ? String(Buffer.byteLength(f.content)) : f[k]])));
+        return out(200, { files: hit });
+      }
       if (method === 'GET' && path === `${API}/files`) {
         if (u.searchParams.get('spaces') !== 'appDataFolder') return out(400, { error: { message: 'spaces' } });
         if (drive.hold) await drive.hold;
@@ -61,7 +95,7 @@ export function createFakeDrive({ email = FAKE_EMAIL, pageSize = 1000 } = {}) {
       if (method === 'GET' && path === `${API}/about`) return out(200, { user: { emailAddress: email } });
       const m = /\/files\/([^/]+)$/.exec(u.pathname);
       if (method === 'GET' && m && path.startsWith(API) && u.searchParams.get('alt') === 'media') {
-        const f = files.get(decodeURIComponent(m[1]));
+        const f = files.get(decodeURIComponent(m[1])) ?? myFiles.get(decodeURIComponent(m[1]));
         return f ? out(200, f.content) : out(404, { error: { code: 404 } });
       }
       if (method === 'DELETE' && m && path.startsWith(API)) {
@@ -101,11 +135,46 @@ export function createFakeDrive({ email = FAKE_EMAIL, pageSize = 1000 } = {}) {
   return drive;
 }
 
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+/**
+ * 検索の条件（Drive の q）を読む。今夜のパックで使う形だけ分かる（それ以外は null ＝ 400 を返す）：
+ *   name = '…' ／ mimeType = '…' ／ mimeType != '…' ／ trashed = false ／ 'me' in owners ／ ('id' in parents or …)  を and でつないだもの
+ */
+function parseQuery(q) {
+  const tests = [];
+  let rest = q.trim();
+  const take = (re) => {
+    const m = re.exec(rest);
+    if (!m) return null;
+    rest = rest.slice(m[0].length).replace(/^ and /, '');
+    return m;
+  };
+  while (rest) {
+    let m;
+    if ((m = take(/^name = '([^']*)'/))) {
+      const v = m[1];
+      tests.push((f) => f.name === v);
+    } else if ((m = take(/^mimeType (=|!=) '([^']*)'/))) {
+      const [, op, v] = m;
+      tests.push((f) => (op === '=' ? f.mimeType === v : f.mimeType !== v));
+    } else if (take(/^trashed = false/)) tests.push((f) => !f.trashed);
+    else if (take(/^'me' in owners/)) tests.push((f) => f.owned);
+    else if ((m = take(/^\(((?:'[^']+' in parents(?: or )?)+)\)/))) {
+      const ids = [...m[1].matchAll(/'([^']+)' in parents/g)].map((x) => x[1]);
+      tests.push((f) => f.parents.some((p) => ids.includes(p)));
+    } else return null;
+  }
+  return (f) => tests.every((t) => t(f));
+}
+
 /**
  * 偽物の Google のログイン（window.google.accounts.oauth2）。mode：'ok'（トークンを返す）／'deny'（窓を閉じた）／'popup'（窓が開けない）／'access_denied'
  * e2e では、この関数の中身を文字列にしてページに読み込ませる（fakeGsiScript）
  */
 export function fakeGoogle({ mode = () => 'ok', onRequest = () => {}, delay = 0, scopeOk = true } = {}) {
+  // scopeOk：true／false か、範囲ごとに決める関数 (scope) => boolean（許可の画面で範囲のチェックを外したとき）
+  const grants = typeof scopeOk === 'function' ? scopeOk : () => scopeOk;
   let n = 0;
   return {
     accounts: {
@@ -121,12 +190,12 @@ export function fakeGoogle({ mode = () => 'ok', onRequest = () => {}, delay = 0,
                 else if (m === 'access_denied') cfg.callback({ error: 'access_denied' });
                 else if (m === 'hang') {
                   /* 戻らない */
-                } else cfg.callback({ access_token: `tok-${(n += 1)}`, expires_in: 3599, scope: cfg.scope });
+                } else cfg.callback({ access_token: `tok-${(n += 1)}`, expires_in: 3599, scope: opts.scope ?? cfg.scope });
               }, delay);
             },
           };
         },
-        hasGrantedAllScopes: () => scopeOk,
+        hasGrantedAllScopes: (resp, ...sc) => sc.every((x) => String(resp.scope || '').split(' ').includes(x) && grants(x)),
       },
     },
   };
@@ -143,14 +212,16 @@ export const fakeGsiScript = `(() => {
     initTokenClient(cfg) {
       return { requestAccessToken(opts = {}) {
         window.__gsiRequests.push(opts.hint || '');
+        window.__gsiScopes = window.__gsiScopes || [];
+        window.__gsiScopes.push(opts.scope || cfg.scope || '');
         const mode = localStorage.getItem('e2e:gsi-mode') || 'ok';
         setTimeout(() => {
           if (mode === 'deny') cfg.error_callback && cfg.error_callback({ type: 'popup_closed' });
           else if (mode === 'popup') cfg.error_callback && cfg.error_callback({ type: 'popup_failed_to_open' });
-          else cfg.callback({ access_token: 'tok-' + (localStorage.getItem('e2e:gsi-prefix') || 'x') + '-' + (++n), expires_in: 3599, scope: cfg.scope });
+          else cfg.callback({ access_token: 'tok-' + (localStorage.getItem('e2e:gsi-prefix') || 'x') + '-' + (++n), expires_in: 3599, scope: opts.scope || cfg.scope });
         }, 30);
       } };
     },
-    hasGrantedAllScopes: () => true,
+    hasGrantedAllScopes: (resp, ...sc) => sc.every((x) => String(resp.scope || '').split(' ').includes(x)),
   } } };
 })();`;

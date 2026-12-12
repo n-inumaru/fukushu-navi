@@ -32,3 +32,26 @@ export const qs = (prefix, n, t, extra = {}) =>
 
 /** 回答を作る */
 export const att = (qid, result, ts, extra = {}) => ({ qid, result, ts, conf: null, ...extra });
+
+/**
+ * 架空の「今夜のパック」（設計書 26 の形：id tonight・今日の1セットだけ・問題 id に日付）。
+ * day は 'YYYY-MM-DD'、n は問題の数。中身は架空の計算問題（選択と記述）
+ */
+export function tonightPack({ day = '2026-12-13', n = 3, version } = {}) {
+  const d = day.replaceAll('-', '');
+  const qs = Array.from({ length: n }, (_, i) => {
+    const id = `tonight:${d}-${String(i + 1).padStart(3, '0')}`;
+    return i % 2 === 0
+      ? { id, t: '1.1', k: 's', q: `（架空${i + 1}）${i + 2} × 3 はいくつか。`, o: [String((i + 2) * 3), String((i + 2) * 3 + 1)], a: [0], e: `${i + 2} × 3 = ${(i + 2) * 3}` }
+      : { id, t: '1.2', k: 'w', q: `（架空${i + 1}）${i + 10} ÷ 2 を半角の数で答えよ。`, a: [String((i + 10) / 2)], e: `${i + 10} ÷ 2 = ${(i + 10) / 2}` };
+  });
+  return {
+    format: 1,
+    id: 'tonight',
+    title: '今夜のパック',
+    version: version ?? `${day}T17:00`,
+    exam: { title: '今夜のパック', areas: [['1', '計算（架空）']], topics: { '1.1': 'かけ算', '1.2': 'わり算' } },
+    sets: [{ name: day, qs }],
+  };
+}
+export const tonightPackText = (opts) => JSON.stringify(tonightPack(opts));

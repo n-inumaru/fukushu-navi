@@ -10,7 +10,8 @@
   <meta name="referrer" content="no-referrer">
   <!-- 外部への通信を禁止する（データが端末の外に出ないことを、ブラウザに守らせる）。
        例外は同期（設計書 21）の Google だけ：ログインのスクリプト（accounts.google.com/gsi）と、ドライブのアプリ専用の場所（www.googleapis.com）。
-       Google のスクリプトは、同期をオンにしたとき／同期が有効な起動のときだけ読み込む（オフなら Google とも通信しない） -->
+       今夜のパック（設計書 26）も同じ Google のログインとドライブ（www.googleapis.com）で、決めた1ファイルを読むだけ。
+       Google のスクリプトは、同期・今夜のパックをオンにしたとき／どちらかが有効な起動のときだけ読み込む（両方オフなら Google とも通信しない） -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; connect-src 'self' https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <!-- アプリの名前：js/settings.js の APP_NAME と manifest.webmanifest も合わせる -->
   <title>スタディナビ</title>

@@ -1,9 +1,9 @@
 // サービスワーカー：アプリのファイルを端末に保存して、電波がなくても開けるようにする（完済ナビ App\sw.js と同じ作り）。
 // ファイルを変えたら VERSION を上げること（上げないと、スマホに古いファイルが残る）。js/app.js の APP_VERSION も一緒に上げる。
 // 問題パック・解いた記録は IndexedDB にあるので、ここ（キャッシュ）とは関係ない。
-// 同期（設計書 21）の Google への通信（ログイン・ドライブ）は、横取りもキャッシュもしない（下の fetch で、ほかのサイトへの通信はそのまま通す）。
+// 同期（設計書 21）・今夜のパック（設計書 26）の Google への通信（ログイン・ドライブ）は、横取りもキャッシュもしない（下の fetch で、ほかのサイトへの通信はそのまま通す）。
 
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 const CACHE = `study-navi-${VERSION}`;
 const ASSETS = [
   './',
@@ -38,6 +38,8 @@ const ASSETS = [
   './js/srs.js',
   './js/stats.js',
   './js/sync.js',
+  './js/tonight.js',
+  './js/tonight-control.js',
   './js/sync-config.js',
   './js/sync-control.js',
   './js/sync-run.js',

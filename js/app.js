@@ -15,8 +15,11 @@ import { createStatsView } from './views/stats.js';
 import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 import { createSyncControl } from './sync-control.js';
+import { createTonightControl, googleScopes } from './tonight-control.js';
+import { createGoogleAuth } from './drive.js';
+import { CLIENT_ID } from './sync-config.js';
 
-export const APP_VERSION = '0.15.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.16.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -77,18 +80,35 @@ const ctx = {
   syncSettle: (opts) => sync.settle(opts),
 };
 
+// Google のログイン（同期と今夜のパックで共用。トークンはメモリだけ）。求める範囲は、オンにしているものの分だけ：
+// 同期＝drive.appdata、今夜のパック＝drive.readonly（設計書 26。オンにしたときだけ求める）
+const auth = createGoogleAuth({ clientId: CLIENT_ID, scopes: () => googleScopes() });
+
 // 同期（設計書 21）。オフなら何もしない（Google のスクリプトも読み込まない＝外部との通信なし）
 const sync = createSyncControl({
+  auth,
   getDb: () => state.db,
   getSettings: () => state.settings,
   // 同期で目標・区切りが変わったとき（ほかの端末で変えた値）。更新時刻は合体の結果のまま（touchSettings しない）
   setSettings: (patch) => (state.settings = saveSettings(patch)),
   appVersion: APP_VERSION,
-  onUpdate: () => refreshAfterSync(),
+  onUpdate: () => {
+    refreshAfterSync();
+    tonight?.check('visible'); // 同期のときに、今夜のパックも確かめる（間引きは同期と同じ。オフなら何もしない）
+  },
   // 模試の途中保存が変わった → 解いている模試を置き換える・閉じる（設計書 22）
   onMocks: (keys) => exam.onSynced(keys),
 });
 ctx.sync = sync;
+
+// 今夜のパック（設計書 26）。オフなら何もしない（権限も求めない・Google と通信しない）。取り込んだら、同期がオンならほかの端末へ送る
+const tonight = createTonightControl({
+  auth,
+  getDb: () => state.db,
+  onUpdate: () => refreshAfterSync(),
+  onImported: () => sync.runEnded(),
+});
+ctx.tonight = tonight;
 
 /**
  * 同期の状態が変わった・記録が入ったら、いまの画面を描き直す。
@@ -344,6 +364,7 @@ async function init() {
     return;
   }
   sync.start();
+  tonight.start();
   render();
 }
 

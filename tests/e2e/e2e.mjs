@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.15.0', `${label}：形式 study-navi-result・版1・アプリ 0.15.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.16.0', `${label}：形式 study-navi-result・版1・アプリ 0.16.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
