@@ -19,8 +19,8 @@ export function createStatsView(ctx) {
   async function screen() {
     const [packs, questions, attempts, runs] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions'), ctx.db.getAll('attempts'), ctx.db.getAll('runs')]);
     const { dayStartHour } = ctx.settings;
-    data = analyze({ packs, questions, attempts, runs, today: studyToday(Date.now(), dayStartHour), dayStartHour });
-    return { title: '分析', back: false, html: data.hasPacks ? html(data) : emptyHtml(), after: draw };
+    data = analyze({ packs, questions, attempts, runs, today: studyToday(Date.now(), dayStartHour), dayStartHour, packFilter: ctx.settings.statsPack });
+    return { title: '分析', back: false, html: data.hasPacks ? `${filterHtml(data)}${data.packFilter !== 'all' && isEmpty(data) ? scopedEmptyHtml() : html(data)}` : emptyHtml(), after: draw };
   }
 
   function emptyHtml() {
@@ -31,6 +31,33 @@ export function createStatsView(ctx) {
         <p>問題を解くと、分野ごとの正答率・弱点・この1か月の推移がここに出ます。まずは「問題」タブから、サンプル（架空の10問）でも試せます。</p>
         <button type="button" class="btn btn-primary" data-goto="questions">${icon('book')}問題タブへ</button>
       </div>`;
+  }
+
+  /** そのパックでまだ何も解いていない（記録も模試の結果もない） */
+  const isEmpty = (d) => d.solvedTotal === 0 && d.mocks.length === 0;
+
+  /** 表示するパックの選択（パックが2つ以上のときだけ。設計書 25）。パックを選ぶと、下の全部の段がそのパックだけになる */
+  function filterHtml(d) {
+    if (d.packs.length < 2) return '';
+    return `
+      <label class="field stats-pack">
+        <span class="field-label">表示するパック</span>
+        <select id="stats-pack" class="input select">
+          <option value="all" ${d.packFilter === 'all' ? 'selected' : ''}>すべて</option>
+          ${d.packs.map((p) => `<option value="${esc(p.id)}" ${d.packFilter === p.id ? 'selected' : ''}>${esc(p.title)}</option>`).join('')}
+        </select>
+      </label>`;
+  }
+
+  function scopedEmptyHtml() {
+    return `
+      <section class="card stats-empty"><p class="card-sub">このパックはまだ解いた記録がありません。解くと、分野ごとの正答率・この1か月の推移などがここに出ます。</p></section>`;
+  }
+
+  /** 選び直した → 覚えて、その場で描き直す（画面の上の位置はそのまま） */
+  async function onPack(value) {
+    ctx.setSettings({ statsPack: value });
+    await ctx.render();
   }
 
   function html(d) {
@@ -221,5 +248,5 @@ export function createStatsView(ctx) {
     else if (a === 'weak-practice' && data?.weak.length) await ctx.startQueue({ qids: data.weak.map((w) => w.qid), label: 'よく間違える問題' });
   }
 
-  return { screen, onAction, redraw: () => draw(document.getElementById('view') || document) };
+  return { screen, onAction, onPack, redraw: () => draw(document.getElementById('view') || document) };
 }

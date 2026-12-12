@@ -16,7 +16,7 @@ import { createQuiz } from './quiz.js';
 import { createMockExam } from './mock-exam.js';
 import { createSyncControl } from './sync-control.js';
 
-export const APP_VERSION = '0.14.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.15.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -278,6 +278,7 @@ function onChange(e) {
     t.value = '';
     if (file) settingsView.onBackup(file);
   } else if (t.id === 'day-start') settingsView.onDayStart(t.value);
+  else if (t.id === 'stats-pack') statsView.onPack(t.value);
 }
 
 /** スマホの「戻る」：積んだ段（パックの中・模試のセット・出題中・模試を解いている間）から1つ戻る */

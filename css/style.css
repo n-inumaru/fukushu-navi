@@ -1492,6 +1492,15 @@ body.in-quiz .toast {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
 }
 
+/* 分析タブの「表示するパック」（2つ以上あるときだけ。js/views/stats.js。設計書 25）。select は .input .select のまま、幅いっぱい */
+.stats-pack {
+  margin: 0 0 4px;
+}
+
+.stats-pack .select {
+  text-overflow: ellipsis;
+}
+
 .kicker {
   display: block;
   color: var(--ink-2);

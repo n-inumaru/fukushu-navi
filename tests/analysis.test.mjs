@@ -113,3 +113,110 @@ test('analyze：何もなくても落ちない', () => {
   assert.equal(d.trend.answered, 0);
   assert.deepEqual(d.weak, []);
 });
+
+// ---------------------------------------------------------------- パックの絞り込み（設計書 25）
+
+// パック p（分野A 6問・分野B 2問）と、パック r（分野A 3問）。どちらにも記録・模試の回がある
+const world = () => {
+  const packP = { id: 'p', title: 'パックP', importedAt: 1, exam: { ...exam, pass: 0.7 } };
+  const packR = { id: 'r', title: 'パックR', importedAt: 2, exam };
+  const questions2 = [
+    ...qs('a', 6, '1.1.1', { q: 'P-A' }),
+    ...qs('b', 2, '1.2.1'),
+    ...qs('a', 3, '1.1.1', { q: 'R-A' }).map((q) => ({ ...q, qid: q.qid.replace('p:', 'r:'), packId: 'r' })),
+  ];
+  const day = (d) => at(2026, 12, d);
+  const attempts = [
+    att('p:a1', 'ng', day(1)),
+    att('p:a1', 'ng', day(2)),
+    att('p:a1', 'ok', day(3)),
+    att('p:b1', 'ok', day(3)),
+    att('r:a1', 'ng', day(3)),
+    att('r:a1', 'ng', day(3) + 1),
+    att('r:a2', 'ok', day(3)),
+    att('p:gone', 'ng', day(2)), // パックから消えた問題の記録（パックP の記録として数える）
+  ];
+  const runs = [
+    { runId: 'mp', packId: 'p', setName: '模試P', mode: 'mock', score: 5, total: 10, endedAt: 100 },
+    { runId: 'mr', packId: 'r', setName: '模試R', mode: 'mock', score: 8, total: 10, endedAt: 200 },
+    { runId: 'rv', packId: null, label: '今日の復習', mode: 'review', score: 3, total: 4, endedAt: 300 },
+  ];
+  return { packs: [packR, packP], questions: questions2, attempts, runs, today: '2026-12-04' };
+};
+
+test('絞り込み：all は絞らないときと同じ。返り値に切り替え用の packs と packFilter（取り込んだ順）', () => {
+  const w = world();
+  const base = analyze(w);
+  const all = analyze({ ...w, packFilter: 'all' });
+  assert.deepEqual(all, base);
+  assert.equal(all.packFilter, 'all');
+  assert.deepEqual(all.packs, [{ id: 'p', title: 'パックP' }, { id: 'r', title: 'パックR' }], '取り込んだ順（importedAt）');
+  assert.equal(all.solvedTotal, 8);
+  assert.deepEqual(all.sections.map((s) => s.pack.id), ['p', 'r']);
+  assert.deepEqual(all.mocks.map((m) => m.runId), ['mp', 'mr']);
+});
+
+test('絞り込み：パックを選ぶと、4つの段がそのパックだけになる（ほかのパックの記録・回・問題は混ざらない）', () => {
+  const w = world();
+  const p = analyze({ ...w, packFilter: 'p' });
+  assert.equal(p.packFilter, 'p');
+  assert.deepEqual(p.packs.map((x) => x.id), ['p', 'r'], '切り替えの一覧は絞っても全パック');
+  assert.equal(p.hasPacks, true);
+  // 分野別
+  assert.deepEqual(p.sections.map((s) => s.pack.id), ['p']);
+  assert.deepEqual(Object.fromEntries(p.sections[0].rows.map((r) => [r.name, r.solved])), { 分野A: 1, 分野B: 1, 分野C: 0 });
+  // 推移：p の記録だけ（p:gone も入る＝5件。r の3件は入らない）
+  assert.equal(p.solvedTotal, 5);
+  assert.equal(p.trend.answered, 5);
+  assert.equal(p.trend.correct, 2);
+  // 模試ごとの結果：p の回だけ。今日の復習（packId: null）は元から入らない
+  assert.deepEqual(p.mocks.map((m) => m.runId), ['mp']);
+  // よく間違える問題：p の問題だけ（r:a1 は2回間違えているが出ない）。p:a1 は2回間違い
+  assert.deepEqual(p.weak.map((x) => x.qid), ['p:a1']);
+
+  const r = analyze({ ...w, packFilter: 'r' });
+  assert.deepEqual(r.sections.map((s) => s.pack.id), ['r']);
+  assert.equal(r.trend.answered, 3);
+  assert.deepEqual(r.mocks.map((m) => m.runId), ['mr']);
+  assert.deepEqual(r.weak.map((x) => x.qid), ['r:a1']);
+});
+
+test('絞り込み：パックから消えた問題・この端末にない問題の記録も、そのパックの分に入る', () => {
+  const w = world();
+  const p = analyze({ ...w, packFilter: 'p' });
+  assert.equal(p.trend.answered, w.attempts.filter((a) => a.qid.startsWith('p:')).length);
+  assert.ok(w.attempts.some((a) => a.qid === 'p:gone'));
+  // r の合計には p:gone は入らない
+  assert.equal(analyze({ ...w, packFilter: 'r' }).solvedTotal, 3);
+});
+
+test('絞り込み：推移の棒の高さの元（日ごとの回答数）も、そのパックの分だけ', () => {
+  const w = world();
+  const dayRow = (d, day) => d.trend.rows.find((x) => x.day === day);
+  assert.equal(dayRow(analyze({ ...w, packFilter: 'all' }), '2026-12-03').answered, 5);
+  assert.equal(dayRow(analyze({ ...w, packFilter: 'p' }), '2026-12-03').answered, 2);
+  assert.equal(dayRow(analyze({ ...w, packFilter: 'r' }), '2026-12-03').answered, 3);
+});
+
+test('絞り込み：消えたパック・知らない値・文字列でない値・パックが1つ以下は all', () => {
+  const w = world();
+  const base = analyze(w);
+  assert.deepEqual(analyze({ ...w, packFilter: 'zzz' }), base);
+  assert.equal(analyze({ ...w, packFilter: 'zzz' }).packFilter, 'all');
+  for (const bad of [5, null, undefined, {}, '']) assert.equal(analyze({ ...w, packFilter: bad }).packFilter, 'all');
+  // パックが1つだけ（保存してあるのがそのパックでも all）
+  const one = { ...w, packs: w.packs.filter((p) => p.id === 'p') };
+  assert.equal(analyze({ ...one, packFilter: 'p' }).packFilter, 'all');
+  assert.equal(analyze({ ...one, packFilter: 'p' }).packs.length, 1);
+});
+
+test('絞り込み：まだ何も解いていないパックは、記録も回も空（画面が「記録がありません」を出す元）', () => {
+  const w = world();
+  const empty = analyze({ ...w, packs: [...w.packs, { id: 'n', title: '新しい', importedAt: 3, exam }], questions: [...w.questions, ...qs('x', 2, '1.1.1').map((q) => ({ ...q, qid: q.qid.replace('p:', 'n:'), packId: 'n' }))], packFilter: 'n' });
+  assert.equal(empty.packFilter, 'n');
+  assert.equal(empty.solvedTotal, 0);
+  assert.equal(empty.trend.answered, 0);
+  assert.deepEqual(empty.mocks, []);
+  assert.deepEqual(empty.weak, []);
+  assert.equal(empty.hasPacks, true);
+});

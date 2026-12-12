@@ -116,15 +116,28 @@ export function weakQuestions({ questions, attempts, max = WEAK_LIST_MAX, minMis
 
 /**
  * 分析タブに出すものを全部まとめる
- * @param {{ packs: object[], questions: object[], attempts: object[], runs: object[], today: string, dayStartHour?: number }} p
+ * @param {{ packs: object[], questions: object[], attempts: object[], runs: object[], today: string, dayStartHour?: number, packFilter?: string }} p
+ *   packFilter：'all' か packId。パックを選ぶと、全部の段（分野別・推移・模試ごとの結果・よく間違える問題）をそのパックだけにする（設計書 25）。
+ *   パックが2つ未満のとき・消えたパックや知らない値は 'all' として扱う（返り値の packFilter が、実際に使った値）
  */
-export function analyze({ packs, questions, attempts, runs, today, dayStartHour = DEFAULT_DAY_START_HOUR }) {
+export function analyze({ packs, questions, attempts, runs, today, dayStartHour = DEFAULT_DAY_START_HOUR, packFilter = 'all' }) {
+  const list = [...packs].sort(byImported);
+  const filter = list.length >= 2 && typeof packFilter === 'string' && list.some((p) => p.id === packFilter) ? packFilter : 'all';
+  const scoped = filter !== 'all';
+  // 記録は qid が「パックID:」で始まるもの（パックから消えた問題・ほかの端末だけの問題の記録も入る。設計書 21 の墓標と同じ見分け方）。
+  // 今日の復習の回（packId: null）は、模試ごとの結果に入らないので、絞っても影響しない
+  const useAttempts = scoped ? attempts.filter((a) => typeof a.qid === 'string' && a.qid.startsWith(`${filter}:`)) : attempts;
+  const usePacks = scoped ? list.filter((p) => p.id === filter) : packs;
+  const useQuestions = scoped ? questions.filter((q) => q.packId === filter) : questions;
+  const useRuns = scoped ? runs.filter((r) => r.packId === filter) : runs;
   return {
     hasPacks: packs.length > 0,
-    solvedTotal: attempts.length,
-    sections: areaSections({ packs, questions, attempts }),
-    trend: trendSummary({ attempts, today, dayStartHour }),
-    mocks: mockResults({ runs, packs }),
-    weak: weakQuestions({ questions, attempts }),
+    solvedTotal: useAttempts.length,
+    sections: areaSections({ packs: usePacks, questions: useQuestions, attempts: useAttempts }),
+    trend: trendSummary({ attempts: useAttempts, today, dayStartHour }),
+    mocks: mockResults({ runs: useRuns, packs: usePacks }),
+    weak: weakQuestions({ questions: useQuestions, attempts: useAttempts }),
+    packs: list.map((p) => ({ id: p.id, title: p.title })), // 切り替えに出すもの
+    packFilter: filter, // 実際に使った値
   };
 }

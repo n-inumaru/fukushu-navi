@@ -273,3 +273,18 @@ test('自信の切り替え：画面で解いたときの記録と srs が、あ
   assert.deepEqual(viaChange.state, ans('sure').state);
   assert.equal(viaChange.attempt.conf, 'sure');
 });
+
+test("設定：statsPack の既定は 'all'。文字列でない値・空は 'all'。todayPack とは別に保存される（設計書 25）", () => {
+  assert.equal(DEFAULT_SETTINGS.statsPack, 'all');
+  assert.equal(sanitizeSettings({}).statsPack, 'all');
+  for (const bad of [5, null, '', '  ', {}, ['x']]) assert.equal(sanitizeSettings({ statsPack: bad }).statsPack, 'all');
+  assert.equal(sanitizeSettings({ statsPack: 'stat2' }).statsPack, 'stat2');
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
+  const s = saveSettings({ statsPack: 'html5-lv2' }, storage);
+  assert.equal(s.statsPack, 'html5-lv2');
+  assert.equal(s.todayPack, 'all', '今日タブの切り替えとは連動しない');
+  assert.equal(saveSettings({ todayPack: 'stat2' }, storage).statsPack, 'html5-lv2');
+  assert.equal(loadSettings(storage).todayPack, 'stat2');
+  assert.equal(saveSettings({ dailyGoal: 30 }, storage).statsPack, 'html5-lv2', 'ほかの項目を変えても残る');
+});

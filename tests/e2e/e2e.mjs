@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.14.0', `${label}：形式 study-navi-result・版1・アプリ 0.14.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.15.0', `${label}：形式 study-navi-result・版1・アプリ 0.15.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -2242,6 +2242,212 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await mph.keyboard.press('Enter');
   ok((await mph.evaluate(() => document.activeElement?.id)) !== 'written' && (await mph.locator('.mock-qno').innerText()).startsWith('Q2'), 'スマホ：入力欄の Enter はキーボードを閉じるだけ');
   await mc.close();
+}
+
+// ---------------------------------------------------------------
+// 分析タブの切り替え（設計書 25）：パックが2つ以上のときだけプルダウン・「すべて」→ パック → パックで全部の段が変わる・
+// 選んだものを覚える（今日タブの切り替えとは別）・消えたパックは「すべて」・記録のないパックは案内
+{
+  const sc = await browser.newContext(DEVICE);
+  const sp = await sc.newPage();
+  await sp.clock.setFixedTime(NOW);
+  watch(sp, '(stats-pack)');
+  const t = (sel) => text(sel, sp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const count = (sel) => sp.locator(sel).count();
+  const setting = (k) => sp.evaluate((key) => JSON.parse(localStorage.getItem('study-navi:settings') || '{}')[key], k);
+  const importPack = async (arg) => {
+    await sp.click('[data-tab="settings"]');
+    await sp.setInputFiles('#pack-file', arg);
+    await answer(true, sp);
+  };
+  const buf = (name, obj) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(obj)) });
+  const THIRD = { ...JSON.parse(JSON.stringify(E2E_PACK).replaceAll('e2e:', 'third:')), id: 'third', title: 'もう1つのパック（架空）' };
+  const toStats = async () => {
+    await sp.click('[data-tab="stats"]');
+    await sp.waitForFunction(() => document.getElementById('page-title').textContent === '分析');
+  };
+  const choose = async (v) => {
+    await sp.selectOption('#stats-pack', v);
+    await sp.waitForFunction((x) => document.getElementById('stats-pack')?.value === x, v);
+  };
+  const options = () => sp.$$eval('#stats-pack option', (os) => os.map((o) => o.textContent.trim()));
+  /** 分析タブの中身（4つの段）をまとめて読む */
+  const seen = async () => ({
+    cards: await sp.$$eval('.stats-card[data-pack]', (e) => e.map((c) => c.dataset.pack)),
+    heads: await count('.stats-card[data-pack] .card-title'),
+    answered: (await count('.stat-line')) ? Number((await t('.stat-line b')).replace(/\D/g, '')) : 0,
+    mockRows: await count('#mock-card .row-static, #mock-card .row-btn'),
+    mockText: await sp.$$eval('#mock-card .row-sub', (e) => e.map((x) => x.innerText).join('|')),
+    weakQids: await sp.$$eval('.weak-row', (e) => e.map((x) => x.dataset.qid)),
+  });
+  const solveOne = async () => {
+    await sp.click('[data-tab="today"]');
+    await sp.waitForSelector('[data-action="today-start"]');
+    await sp.click('[data-action="today-start"]');
+    await sp.waitForSelector('.quiz');
+    const qid = await sp.getAttribute('.q-card', 'data-qid');
+    const q = (await idb('questions', sp)).find((x) => x.qid === qid);
+    if (q.k === 'w') await sp.fill('#written', q.a[0]);
+    else for (const j of q.a) await sp.click(`.choices [data-ch="${j}"]`);
+    await sp.click('[data-action="check"]');
+    await sp.waitForSelector('.explain');
+    await sp.click('[data-action="conf"][data-v="unsure"]');
+    await sp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText.startsWith('2'));
+    await sp.click('[data-action="quiz-exit"]');
+    await sp.waitForSelector('.today-goal');
+    return qid;
+  };
+
+  step('分析：パックが1つのときはプルダウンが出ない。2つ入れると出る（すべて＋パック・取り込んだ順）');
+  await sp.goto(BASE);
+  await sp.waitForSelector('#app:not([hidden]) .view .empty');
+  await importPack(SAMPLE);
+  await toStats();
+  await sp.waitForSelector('.sa-row');
+  ok((await count('#stats-pack')) === 0, 'パックが1つ：プルダウンは出ない');
+  await importPack(buf('e2e.json', E2E_PACK));
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  const opts = await options();
+  ok(opts.length === 3 && opts[0] === 'すべて' && opts[1].includes('サンプル問題パック') && opts[2].includes('テスト用パック'), `選択肢：${opts.join(' / ')}`);
+  ok((await sp.locator('#stats-pack').inputValue()) === 'all' && [undefined, 'all'].includes(await setting('statsPack')), 'はじめは「すべて」（まだ何も保存していない）');
+  ok((await sp.locator('.field:has(#stats-pack) .field-label').innerText()) === '表示するパック' && (await sp.locator('#stats-pack').evaluate((e) => e.hasAttribute('autofocus') || document.activeElement === e)) === false, 'ラベル「表示するパック」。autofocus なし');
+  ok((await sp.locator('#view > *').first().evaluate((e) => e.matches('label.stats-pack'))), 'プルダウンは分析タブのいちばん上');
+  await auditOk('分析タブ（プルダウンあり）', sp);
+  await noSideScroll('分析タブ（プルダウンあり）', sp);
+
+  step('分析：まだ何も解いていないパックを選ぶと「記録がありません」。「すべて」に戻すと今までの表示');
+  await choose('e2e');
+  ok((await flat('.stats-empty')).includes('このパックはまだ解いた記録がありません'), '「このパックはまだ解いた記録がありません」');
+  ok((await count('.sa-row')) === 0 && (await count('.section-title')) === 0, '4つの段は出ない');
+  await choose('all');
+  ok((await count('.stats-empty')) === 0 && (await count('.sa-row')) > 0 && (await count('.section-title')) === 4, '「すべて」：今までの表示（分野別・推移・模試・よく間違える）');
+
+  step('分析：記録を用意する（サンプルは CSV で2回分の模試・テスト用パックはアプリで2問）');
+  const CSV_HEAD = '模試,モード,日時,問題番号,問題ID,分野,小分類,形式,結果,あなたの回答,正解,見直し,問題文,コード,選択肢';
+  const row = (dt, n, ok2) => `サンプル1,本番（8:20）,${dt},${n},1-${n},分野,小分類,単一選択,${ok2 ? '正解' : '不正解'},A,A,,,,`;
+  const rows = [
+    ...Array.from({ length: 10 }, (_, i) => row('2026-12-01 21:30', i + 1, i + 1 <= 6)),
+    ...Array.from({ length: 10 }, (_, i) => row('2026-12-02 21:30', i + 1, i + 1 <= 8)),
+  ];
+  await sp.click('[data-tab="settings"]');
+  await sp.setInputFiles('#csv-file', { name: 'mock.csv', mimeType: 'text/csv', buffer: Buffer.from(`﻿${[CSV_HEAD, ...rows].join('\r\n')}\r\n`) });
+  await answer(true, sp);
+  ok((await idb('attempts', sp)).length === 20 && (await idb('runs', sp)).length === 2, 'サンプルの記録20件・模試の回2つ');
+  await sp.click('[data-tab="today"]');
+  await sp.waitForSelector('.pack-filter');
+  await sp.click('[data-action="today-pack"][data-id="e2e"]');
+  await sp.waitForSelector('[data-action="today-pack"][data-id="e2e"][aria-checked="true"]');
+  const solved = [await solveOne(), await solveOne()];
+  ok(solved.every((q) => q.startsWith('e2e:')) && solved[0] !== solved[1], `テスト用パックを2問解いた（${solved.join('・')}）`);
+  await sp.click('[data-action="today-pack"][data-id="all"]');
+
+  step('分析：すべて → サンプル → テスト用。4つの段がそのパックだけになる');
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  let s = await seen();
+  ok(s.cards.join() === 'sample,e2e' && s.heads === 2, `「すべて」：分野別はパックごとに2枚・パック名の見出しつき（${s.cards}）`);
+  ok(s.answered === 22, `「すべて」：推移の回答は 22問（${s.answered}）`);
+  ok(s.mockRows === 2 && s.mockText.includes('サンプル問題パック'), '「すべて」：模試2回・パック名つき');
+  ok(s.weakQids.length === 2 && s.weakQids.every((q) => q.startsWith('sample:')), `「すべて」：よく間違える問題 2問（${s.weakQids}）`);
+  await shot('stats-pack-all', true, sp);
+
+  await choose('sample');
+  s = await seen();
+  ok(s.cards.join() === 'sample' && s.heads === 0, 'サンプル：分野別はサンプルだけ・パック名の見出しは出ない（1つなので）');
+  ok(s.answered === 20, `サンプル：推移の回答は 20問（${s.answered}）`);
+  ok(s.mockRows === 2 && !s.mockText.includes('サンプル問題パック'), 'サンプル：模試2回・パック名は出ない');
+  ok(s.weakQids.length === 2 && s.weakQids.every((q) => q.startsWith('sample:')), 'サンプル：よく間違える問題 2問');
+  ok((await setting('statsPack')) === 'sample', '選んだものを保存（statsPack）');
+  await shot('stats-pack-sample', true, sp);
+
+  await choose('e2e');
+  s = await seen();
+  ok(s.cards.join() === 'e2e' && s.heads === 0 && (await count('.sa-row')) === 2, 'テスト用：分野別はテスト用の分野だけ');
+  ok(s.answered === 2 && (await flat('.stat-line')).includes('100%'), `テスト用：推移の回答は 2問・正答率 100%（${s.answered}）`);
+  ok(s.mockRows === 0 && (await flat('.card-sub')).includes('まだ模試の結果がありません'), 'テスト用：模試の結果はなし（サンプルの回は混ざらない）');
+  ok(s.weakQids.length === 0 && (await flat('#view')).includes('いまのところ、ありません'), 'テスト用：よく間違える問題はなし');
+  ok((await count('.sa-row[data-status="unsure"]')) + (await count('.sa-row[data-status="none"]')) + (await count('.sa-row[data-status="reliable"]')) === 2, 'テスト用：分野は2つ');
+  await shot('stats-pack-e2e', true, sp);
+
+  step('分析：タブを移って戻っても・開き直しても、選んだパックのまま。今日タブの切り替えとは別々');
+  await sp.click('[data-tab="questions"]');
+  await toStats();
+  ok((await sp.locator('#stats-pack').inputValue()) === 'e2e' && (await seen()).cards.join() === 'e2e', 'タブを移って戻っても、テスト用のまま');
+  await sp.clock.setFixedTime(NOW);
+  await sp.reload();
+  await sp.waitForSelector('#app:not([hidden])');
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  ok((await sp.locator('#stats-pack').inputValue()) === 'e2e', '開き直しても、テスト用のまま');
+  ok(['all'].includes(await setting('todayPack')), '今日タブの切り替えは「すべて」のまま（連動しない）');
+  await sp.click('[data-tab="today"]');
+  await sp.waitForSelector('.pack-filter');
+  await sp.click('[data-action="today-pack"][data-id="sample"]');
+  await sp.waitForSelector('[data-action="today-pack"][data-id="sample"][aria-checked="true"]');
+  await toStats();
+  ok((await sp.locator('#stats-pack').inputValue()) === 'e2e' && (await setting('statsPack')) === 'e2e', '今日タブで別のパックを選んでも、分析のプルダウンは変わらない');
+  await choose('all');
+  await sp.click('[data-tab="today"]');
+  await sp.waitForSelector('.pack-filter');
+  ok((await sp.getAttribute('[data-action="today-pack"][data-id="sample"]', 'aria-checked')) === 'true' && (await setting('todayPack')) === 'sample', '分析で「すべて」に戻しても、今日タブの選択は変わらない');
+  await toStats();
+  await choose('e2e');
+
+  step('分析：バックアップには入らない（端末ごと）');
+  await sp.click('[data-tab="settings"]');
+  const dl = sp.waitForEvent('download');
+  await sp.click('[data-action="export-backup"]');
+  const bk = await (async () => {
+    try {
+      const d = await Promise.race([dl, new Promise((_, rej) => setTimeout(() => rej(new Error('no download')), 4000))]);
+      return readFileSync(await d.path(), 'utf8');
+    } catch {
+      return null;
+    }
+  })();
+  if (bk !== null) ok(!bk.includes('statsPack') && !bk.includes('todayPack'), 'バックアップのファイルに statsPack は入らない');
+  else console.log('  （ダウンロードを取れなかったので、バックアップの確認は単体テスト・コードの確認に任せる）');
+
+  step('分析：3つ目のパック（記録なし）→ 選んだパック（テスト用）を削除すると「すべて」で出る');
+  await importPack(buf('third.json', THIRD));
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  ok((await options()).length === 4, '選択肢は すべて＋3パック');
+  await choose('third');
+  ok((await flat('.stats-empty')).includes('このパックはまだ解いた記録がありません'), '記録のないパックは案内');
+  await choose('e2e');
+  await sp.click('[data-tab="settings"]');
+  await sp.click('[data-action="delete-pack"][data-id="e2e"]');
+  await answer(true, sp);
+  await sp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 2);
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  ok((await sp.locator('#stats-pack').inputValue()) === 'all' && (await options()).length === 3, '選んだパックが消えた：「すべて」で出る');
+  ok((await setting('statsPack')) === 'e2e', '保存してある値は、選び直すまでそのまま');
+  ok((await seen()).cards.join() === 'sample,third', '内容はいまあるパックの合計');
+
+  step('分析：パックが1つになるとプルダウンは消える。同じパックを取り込み直すと選択が戻る');
+  await sp.click('[data-tab="settings"]');
+  await sp.click('[data-action="delete-pack"][data-id="third"]');
+  await answer(true, sp);
+  await sp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 1);
+  await toStats();
+  await sp.waitForSelector('.sa-row');
+  ok((await count('#stats-pack')) === 0 && (await seen()).answered === 20, 'パックが1つ：プルダウンなし・サンプルの表示のまま（保存してある値に関係なく）');
+  await importPack(buf('e2e.json', E2E_PACK));
+  await toStats();
+  await sp.waitForSelector('#stats-pack');
+  ok((await sp.locator('#stats-pack').inputValue()) === 'e2e' && (await count('.stats-empty')) === 1, '同じパックが戻ると、保存してあった選択が戻る（記録は消えているので案内）');
+
+  step('分析：幅360で横にはみ出さない・長い名前でも');
+  await sp.setViewportSize({ width: 360, height: 780 });
+  await noSideScroll('分析タブ（幅360・プルダウンあり）', sp);
+  await choose('all');
+  await noSideScroll('分析タブ（幅360・すべて）', sp);
+  await shot('stats-pack-360', true, sp);
+  await sc.close();
 }
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');
