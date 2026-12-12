@@ -18,6 +18,7 @@ import { DEFAULT_DAY_START_HOUR, normalizeDayStartHour } from './dates.js';
 import { replay } from './srs.js';
 import { cleanPackList } from './pack-sync.js';
 import { cleanMockSync } from './mock-sync.js';
+import { cleanMockConfig } from './mock-config.js';
 
 export const SYNC_FORMAT = 'study-navi-sync';
 export const SYNC_VERSION = 1;
@@ -179,9 +180,10 @@ export function mergeSettings(local, remotes = []) {
  *   attempts: object[], runs: object[], settings: object, tombstones?: object[] }} p
  *   settings は { dailyGoal, dayStartHour, updatedAt: { dailyGoal, dayStartHour } }。
  *   packs は、この端末が持っている問題パックの一覧 [{ packId, version, at, hash }]（パックの同期＝js/pack-sync.js。フェーズD）。
- *   mocks は、模試の途中保存と捨てた回の印 { progress, gone }（js/mock-sync.js。設計書 22）
+ *   mocks は、模試の途中保存と捨てた回の印 { progress, gone }（js/mock-sync.js。設計書 22）。
+ *   mockConfig は、模試ごとの制限時間・合格の目安を画面で上書きした値（js/mock-config.js。設計書 24）
  */
-export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [], packs = [], mocks = null }) {
+export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now = Date.now(), attempts, runs, settings, tombstones = [], packs = [], mocks = null, mockConfig = {} }) {
   if (!isDeviceId(deviceId)) throw new RangeError(`端末ID が正しくありません: ${deviceId}`);
   return {
     format: SYNC_FORMAT,
@@ -194,6 +196,7 @@ export function buildSyncFile({ deviceId, deviceName = '', appVersion = '', now 
     tombstones: mergeTombstones(tombstones),
     packs: cleanPackList(packs),
     mocks: cleanMockSync(mocks, now),
+    mockConfig: cleanMockConfig(mockConfig),
     attempts: attempts.map(({ id, ...rest }) => rest),
     runs,
   };
@@ -252,6 +255,7 @@ export function parseSyncFile(text) {
       tombstones,
       packs: cleanPackList(raw.packs),
       mocks: cleanMockSync(raw.mocks), // 前の版（0.9.x）のファイルにはない → 空
+      mockConfig: cleanMockConfig(raw.mockConfig), // 前の版（0.12.x まで）のファイルにはない → 空
       attempts,
       runs,
     },

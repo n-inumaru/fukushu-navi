@@ -854,7 +854,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   step('セットの画面 → 始める：タイマー 10:00・Q1／10・タブを隠す');
   await openSet('sample', 'サンプル1');
   ok(await mp.isVisible('.topbar-back'), '戻るボタンが出る');
-  ok((await flat('.mock-info')).includes('合格の目安70%（7問）'), '合格の目安 70%（7問）');
+  ok((await flat('.mock-info')).includes('合格の目安70%（10問中7問）'), '合格の目安 70%（10問中7問）');
   await auditOk('模試のセット', mp);
   await shot('mock-set', true, mp);
   await mp.click('[data-action="mock-start"]');
@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.12.0', `${label}：形式 study-navi-result・版1・アプリ 0.12.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.13.0', `${label}：形式 study-navi-result・版1・アプリ 0.13.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -1653,6 +1653,269 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await answer(true, rp);
   ok(JSON.stringify([await idb('attempts', rp), await idb('runs', rp)]) === before, '記録は置き換わっていない');
   await rc.close();
+}
+
+// ---------------------------------------------------------------
+// 模試ごとの制限時間・合格の目安（設計書 24 フェーズ2）：パックのセットごとの値が初期値・画面（シート）で上書き・
+// 採点の目安に効く（過去の回は解いたときのまま）・パックの値に戻す・途中保存があるときの確認・バックアップ・パックの削除で消える
+{
+  const CFG_PACK = {
+    format: 1,
+    id: 'cfg',
+    title: '模試の設定用パック（架空）',
+    version: '1',
+    exam: { title: 'テスト', limitMin: 60, pass: 0.5, areas: [['1', '分野']], topics: { '1.1': '小分類' } },
+    sets: [
+      { name: 'セットX', limitMin: 20, pass: 0.75, qs: [1, 2, 3, 4].map((i) => ({ id: `cfg:x-${i}`, t: '1.1', k: 's', q: `X の問題${i}。正しいのはどれか。`, o: ['正しい', '誤り'], a: [0], e: '1つ目が正しい。' })) },
+      { name: 'セットY', qs: [1, 2].map((i) => ({ id: `cfg:y-${i}`, t: '1.1', k: 's', q: `Y の問題${i}。正しいのはどれか。`, o: ['正しい', '誤り'], a: [0], e: '1つ目が正しい。' })) },
+    ],
+  };
+  const cc = await browser.newContext({ ...DEVICE, acceptDownloads: true });
+  const cp = await cc.newPage();
+  await cp.clock.install({ time: new Date('2026-12-03T21:00:00+09:00') });
+  watch(cp, '(mock-config)');
+  const t = (sel) => text(sel, cp);
+  const flat = async (sel) => (await t(sel)).replace(/\s/g, '');
+  const cfgStore = () => cp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:mock-config') || 'null'));
+  const KEY_X = JSON.stringify(['cfg', 'セットX']);
+  const sheetOpen = () => cp.waitForFunction(() => document.getElementById('sheet').open);
+  // シートが閉じたあと、模試タブの描き直し（IndexedDB を読む）が終わるのを少し待つ
+  const sheetClosed = async () => {
+    await cp.waitForFunction(() => !document.getElementById('sheet').open);
+    await cp.waitForTimeout(400);
+  };
+  const openSet = async (name) => {
+    await cp.click('[data-tab="mock"]');
+    await cp.waitForSelector('.row-btn[data-action="open-set"][data-pack="cfg"]');
+    await cp.click(`.row-btn[data-action="open-set"][data-pack="cfg"][data-set="${name}"]`);
+    await cp.waitForFunction((n) => document.getElementById('page-title').textContent === n, name);
+  };
+  const openSheet = async () => {
+    await cp.click('[data-action="mock-config"]');
+    await sheetOpen();
+  };
+  const back = async () => {
+    await cp.click('[data-action="back"]');
+    await cp.waitForSelector('.row-btn[data-action="open-set"]');
+  };
+  /** シートに入れて、保存を押す（limit・pass：文字列。'none' ＝「なし」の切り替え） */
+  const setSheet = async ({ limit, pass }) => {
+    for (const [id, field, v] of [['#cfg-limit', 'limit', limit], ['#cfg-pass', 'pass', pass]]) {
+      if (v === undefined) continue;
+      const pressed = (await cp.getAttribute(`.cfg-none[data-field="${field}"]`, 'aria-pressed')) === 'true';
+      if (v === 'none') {
+        if (!pressed) await cp.click(`.cfg-none[data-field="${field}"]`);
+      } else {
+        if (pressed) await cp.click(`.cfg-none[data-field="${field}"]`);
+        await cp.fill(`#sheet ${id}`, v);
+      }
+    }
+  };
+  const save = async () => {
+    await cp.click('#cfg-save');
+  };
+  /** セットを解く：right ＝正解にする数（先頭から）。最後の問題で採点して、結果の画面まで */
+  const solveSet = async (right) => {
+    await cp.waitForSelector('.mock-exam');
+    const total = Number((await flat('.mock-qno')).split('／')[1]);
+    for (let i = 0; i < total; i += 1) {
+      const qid = await cp.getAttribute('.q-card', 'data-qid');
+      const q = (await idb('questions', cp)).find((x) => x.qid === qid);
+      const j = i < right ? q.a[0] : q.o.findIndex((_, x) => !q.a.includes(x));
+      await cp.click(`.choices [data-ch="${j}"]`);
+      if (i === total - 1) {
+        await cp.click('.quiz-actions [data-action="mock-finish"]');
+        await answer(true, cp);
+      } else {
+        const before = await t('.mock-qno');
+        await cp.click('[data-action="mock-next"]');
+        await cp.waitForFunction((b) => document.querySelector('.mock-qno')?.innerText !== b, before);
+      }
+    }
+    await cp.waitForSelector('.mock-result');
+  };
+  const runsOf = async (setName) => (await idb('runs', cp)).filter((r) => r.mode === 'mock' && r.setName === setName).sort((a, b) => a.endedAt - b.endedAt);
+
+  step('模試の設定：パックのセットごとの値が初期値（一覧・セットの画面）');
+  await cp.goto(BASE);
+  await cp.waitForSelector('#app:not([hidden])');
+  await cp.click('[data-tab="settings"]');
+  await cp.waitForSelector('[data-action="import-pack"]');
+  await cp.setInputFiles('#pack-file', { name: 'cfg.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(CFG_PACK)) });
+  await answer(true, cp);
+  await cp.click('[data-tab="mock"]');
+  await cp.waitForSelector('.row-btn[data-action="open-set"]');
+  ok((await flat('.row-btn[data-set="セットX"]')).includes('4問・20分・合格の目安75%'), 'セットX：パックのセットの値（20分・75%）');
+  ok((await flat('.row-btn[data-set="セットY"]')).includes('2問・60分・合格の目安50%'), 'セットY：セットに値がなければパック全体の値（60分・50%）');
+  await openSet('セットX');
+  ok((await flat('.mock-info')).includes('制限時間20分') && (await flat('.mock-info')).includes('合格の目安75%（4問中3問）'), 'セットの画面：制限時間20分・合格の目安 75%（4問中3問）');
+  ok((await cp.locator('.mock-info .muted').count()) === 0, '上書きしていなければ「変更済み」は出ない');
+  ok((await cfgStore()) === null, '何も保存していない');
+  await shot('mock-config-set', true, cp);
+
+  step('時間と目安を変えるシート：初期値・パックの値・入力の確かめ（保存できない理由）');
+  await openSheet();
+  ok((await cp.inputValue('#cfg-limit')) === '20' && (await cp.inputValue('#cfg-pass')) === '75', '入力欄に今の値（20・75）');
+  ok((await cp.getAttribute('#cfg-limit', 'inputmode')) === 'numeric' && (await cp.getAttribute('#cfg-pass', 'inputmode')) === 'numeric', '数字のキーボード（inputmode=numeric）');
+  ok((await cp.evaluate(() => document.activeElement?.tagName !== 'INPUT')) && (await cp.locator('#sheet [autofocus]').count()) === 0, '入力欄に勝手にフォーカスしない（autofocus なし）');
+  ok((await flat('#sheet')).includes('パックの値：20分') && (await flat('#sheet')).includes('パックの値：75%'), '「パックの値：20分」「パックの値：75%」');
+  ok(await cp.isDisabled('#cfg-reset'), '上書きがないので「パックの値に戻す」は押せない');
+  await auditOk('時間と目安のシート', cp);
+  await noSideScroll('時間と目安のシート', cp);
+  await shot('mock-config-sheet', false, cp);
+  for (const [limit, pass, msg] of [['', '75', '制限時間'], ['0', '75', '制限時間'], ['1441', '75', '制限時間'], ['abc', '75', '制限時間'], ['20', '', '合格の目安'], ['20', '101', '合格の目安'], ['20', '0', '合格の目安']]) {
+    await cp.fill('#cfg-limit', limit);
+    await cp.fill('#cfg-pass', pass);
+    ok((await cp.isDisabled('#cfg-save')) && (await t('#cfg-msg')).includes(msg), `「${limit}」分・「${pass}」% は保存できない（${await t('#cfg-msg')}）`);
+  }
+  await cp.fill('#cfg-limit', '１５'); // 全角でも読める
+  await cp.fill('#cfg-pass', '80');
+  ok(!(await cp.isDisabled('#cfg-save')) && (await t('#cfg-msg')) === '', '全角の数字も読める。正しければ保存できる');
+  await cp.fill('#cfg-limit', '30');
+
+  step('保存：セットの画面・一覧に出る。パックの値と同じ項目は上書きとして残さない');
+  await save();
+  await sheetClosed();
+  let cfg = await cfgStore();
+  ok(cfg && JSON.stringify(Object.keys(cfg)) === JSON.stringify([KEY_X]) && cfg[KEY_X].limitMin === 30 && cfg[KEY_X].pass === 0.8 && cfg[KEY_X].updatedAt > 0, `localStorage に {limitMin:30, pass:0.8, updatedAt}（${JSON.stringify(cfg)}）`);
+  ok((await flat('.mock-info')).includes('制限時間30分（変更済み）') && (await flat('.mock-info')).includes('合格の目安80%（4問中4問）（変更済み）'), 'セットの画面：30分・80%（4問中4問）・変更済み');
+  await back();
+  ok((await flat('.row-btn[data-set="セットX"]')).includes('4問・30分・合格の目安80%'), '一覧：30分・80%');
+  ok((await flat('.row-btn[data-set="セットY"]')).includes('2問・60分・合格の目安50%'), 'セットY は変わらない（セットごと）');
+  await openSet('セットX');
+  await openSheet();
+  await cp.fill('#cfg-limit', '20'); // パックの値と同じ → 時間の上書きは外れる
+  await save();
+  await sheetClosed();
+  cfg = await cfgStore();
+  ok(cfg[KEY_X].limitMin === undefined && cfg[KEY_X].pass === 0.8, `パックの値（20分）と同じにすると、時間の上書きは残らない（${JSON.stringify(cfg[KEY_X])}）`);
+  await openSheet();
+  await cp.fill('#cfg-limit', '30');
+  await save();
+  await sheetClosed();
+
+  step('解く画面と採点：タイマーは30分。目安は80%（3問正解では届かない）。runs に保存');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-exam');
+  ok((await t('#mock-timer')) === '30:00', 'タイマー 30:00（上書きした値）');
+  await solveSet(3);
+  ok((await flat('.mock-verdict')).includes('合格の目安（80%＝4問）まで、あと1問'), '結果：合格の目安 80%（4問）まで あと1問（パックの75%なら届いていた）');
+  let r1 = (await runsOf('セットX'))[0];
+  ok(r1.pass === 0.8 && r1.passed === false && r1.limitSec === 1800, `runs：pass 0.8・passed false・limitSec 1800（${JSON.stringify([r1.pass, r1.passed, r1.limitSec])}）`);
+  await shot('mock-config-result', false, cp);
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.waitForSelector('[data-action="mock-result"]');
+
+  step('時間制限なし・目安なしにする。過去の回の判定は解いたときのまま');
+  await openSheet();
+  await setSheet({ limit: 'none', pass: 'none' });
+  ok((await cp.isDisabled('#cfg-limit')) && (await cp.isDisabled('#cfg-pass')), '「なし」にすると入力欄は使えない');
+  ok(!(await cp.isDisabled('#cfg-save')), 'なしなら保存できる');
+  await shot('mock-config-none', false, cp);
+  await save();
+  await sheetClosed();
+  cfg = await cfgStore();
+  ok(cfg[KEY_X].limitMin === 0 && cfg[KEY_X].pass === 0, `保存：limitMin 0・pass 0（${JSON.stringify(cfg[KEY_X])}）`);
+  ok((await flat('.mock-info')).includes('制限時間なし（変更済み）') && (await flat('.mock-info')).includes('合格の目安なし（変更済み）'), 'セットの画面：制限時間なし・合格の目安なし');
+  ok((await cp.locator('.row-btn[data-action="mock-result"]').first().innerText()).includes('あと1問'), '履歴の前の回は「目安まで あと1問」のまま');
+  await cp.click('.row-btn[data-action="mock-result"]');
+  await cp.waitForSelector('.mock-result');
+  ok((await flat('.mock-verdict')).includes('合格の目安（80%＝4問）まで、あと1問'), '前の回の結果の画面も、解いたときの目安（80%）のまま');
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.waitForSelector('[data-action="mock-start"]');
+  await back();
+  ok((await flat('.row-btn[data-set="セットX"]')).includes('前回3／4'), '一覧：前回 3／4');
+  await openSet('セットX');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-exam');
+  ok((await t('#mock-timer')).startsWith('経過'), '時間制限なし：「経過」の表示');
+  await solveSet(4);
+  ok((await t('.result-card')).includes('合格の目安がありません'), '目安なし：結果は比べない');
+  r1 = (await runsOf('セットX'))[1];
+  ok(r1.pass === null && r1.passed === null && r1.limitSec === null, 'runs：pass・passed・limitSec は null');
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.waitForSelector('[data-action="mock-result"]');
+
+  step('パックの値に戻す：上書きの項目を消して updatedAt だけ残す。画面はパックの値（20分・75%）');
+  const before = (await cfgStore())[KEY_X].updatedAt;
+  await openSheet();
+  ok(!(await cp.isDisabled('#cfg-reset')), '上書きがあれば「パックの値に戻す」が押せる');
+  await cp.click('#cfg-reset');
+  await sheetClosed();
+  cfg = await cfgStore();
+  ok(Object.keys(cfg[KEY_X]).join() === 'updatedAt' && cfg[KEY_X].updatedAt > before, `項目は消えて updatedAt だけ（${JSON.stringify(cfg[KEY_X])}）`);
+  ok((await flat('.mock-info')).includes('制限時間20分') && (await flat('.mock-info')).includes('合格の目安75%（4問中3問）') && (await cp.locator('.mock-info .muted').count()) === 0, 'セットの画面：パックの値に戻り、「変更済み」も消える');
+
+  step('途中保存があるとき：長くするのは確認なし。残りが0以下になる短縮は確認（やめると変わらない）。続きから開くと採点');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-exam');
+  const q0 = (await idb('questions', cp)).find((x) => x.qid === 'cfg:x-1');
+  await cp.click(`.choices [data-ch="${q0.a[0]}"]`);
+  await cp.clock.fastForward('05:00'); // 5分使う
+  await cp.waitForFunction(() => document.getElementById('mock-timer')?.innerText.startsWith('1'));
+  await cp.click('[data-action="mock-exit"]');
+  await cp.waitForSelector('.mock-resume');
+  ok((await flat('.mock-resume')).includes('残り'), '途中保存あり：残り時間が出る');
+  await openSheet();
+  await cp.fill('#cfg-limit', '60');
+  await save();
+  await sheetClosed();
+  ok((await cfgStore())[KEY_X].limitMin === 60, '長くする（60分）：確認なしで保存');
+  ok((await flat('.mock-resume')).includes('残り55:'), `途中の模試にも効く（${(await flat('.mock-resume')).slice(0, 60)}）`);
+  await openSheet();
+  await cp.fill('#cfg-limit', '4'); // 5分以上使っているので、残りは0以下
+  await save();
+  await modalOpen(cp);
+  ok((await t('#modal')).includes('続きから開くと、すぐに採点されます。変えますか？'), '確認：「続きから開くと、すぐに採点されます。変えますか？」');
+  await shot('mock-config-confirm', false, cp);
+  await answer(false, cp);
+  ok((await cp.evaluate(() => document.getElementById('sheet').open)) && (await cfgStore())[KEY_X].limitMin === 60, 'やめると、シートは開いたまま・値は変わらない');
+  await save();
+  await answer(true, cp);
+  await sheetClosed();
+  ok((await cfgStore())[KEY_X].limitMin === 4, '「変える」で保存（4分）');
+  ok((await flat('.mock-resume')).includes('残り00:00'), '残り 00:00');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-result');
+  const timeUp = (await runsOf('セットX')).at(-1);
+  ok(timeUp.timeUp === true && timeUp.limitSec === 240, `続きから開くと、すぐに採点（時間切れ。limitSec 240）`);
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.waitForSelector('[data-action="mock-start"]');
+
+  step('バックアップ：書き出しに入り、読み込みで置き換わる（書いていない古いバックアップはそのまま）');
+  await cp.click('[data-tab="settings"]');
+  await cp.waitForSelector('[data-action="export-backup"]');
+  const [dl] = await Promise.all([cp.waitForEvent('download'), cp.click('[data-action="export-backup"]')]);
+  const bkPath = join(OUT, 'backup-config.json');
+  await dl.saveAs(bkPath);
+  const bk = JSON.parse(readFileSync(bkPath, 'utf8'));
+  ok(bk.mockConfig && bk.mockConfig[KEY_X] && bk.mockConfig[KEY_X].limitMin === 4, `バックアップの mockConfig に入る（${JSON.stringify(bk.mockConfig)}）`);
+  await cp.evaluate(() => localStorage.setItem('study-navi:mock-config', JSON.stringify({ [JSON.stringify(['cfg', 'セットX'])]: { limitMin: 99, updatedAt: 1 } })));
+  await cp.setInputFiles('#backup-file', bkPath);
+  await modalOpen(cp);
+  await answer(true, cp);
+  await modalOpen(cp);
+  await answer(true, cp);
+  cfg = await cfgStore();
+  ok(cfg[KEY_X].limitMin === 4 && cfg[KEY_X].updatedAt >= bk.mockConfig[KEY_X].updatedAt, `読み込みで置き換わる（99分 → 4分。${JSON.stringify(cfg[KEY_X])}）`);
+  const { mockConfig: _drop, ...oldBackup } = bk;
+  const oldPath = join(OUT, 'backup-config-old.json');
+  writeFileSync(oldPath, JSON.stringify(oldBackup));
+  await cp.setInputFiles('#backup-file', oldPath);
+  await modalOpen(cp);
+  await answer(true, cp);
+  await modalOpen(cp);
+  await answer(true, cp);
+  ok((await cfgStore())[KEY_X].limitMin === 4, '模試の設定のない古いバックアップを読み込んでも、いまの設定は変わらない');
+
+  step('パックを削除すると、そのパックの模試の設定も消える');
+  await cp.click('[data-tab="settings"]');
+  await cp.waitForSelector('[data-action="delete-pack"][data-id="cfg"]');
+  await cp.click('[data-action="delete-pack"][data-id="cfg"]');
+  await answer(true, cp);
+  await cp.waitForFunction(() => document.querySelectorAll('.pack-row').length === 0);
+  ok((await cfgStore()) === null, '模試の設定（localStorage）が消えた');
+  await cc.close();
 }
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');

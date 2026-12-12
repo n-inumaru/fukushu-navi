@@ -2372,3 +2372,45 @@ body.in-quiz .toast {
   width: 18px;
   height: 18px;
 }
+
+/* 模試のセットの画面：時間と目安を変えるシート（js/views/mock.js。設計書 24） */
+.cfg-lead {
+  margin: 0 0 12px;
+}
+
+.cfg-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cfg-line .input {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cfg-unit {
+  flex: none;
+  color: var(--ink-2);
+  font-weight: 700;
+}
+
+.cfg-none {
+  flex: none;
+}
+
+.cfg-none[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.cfg-msg {
+  min-height: 1.5em;
+  margin: 0 0 8px;
+  color: var(--critical-ink);
+  font-size: 13px;
+  font-weight: 700;
+}

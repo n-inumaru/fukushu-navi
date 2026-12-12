@@ -12,6 +12,7 @@ import {
 import { DriveError } from './drive.js';
 import { planPackSync, localPackList, parsePackFile, adoptPack, removeLocalPack, packFileText, packFileName } from './pack-sync.js';
 import { syncMockProgress, mockSyncPayload } from './mock-sync.js';
+import { syncMockConfig } from './mock-config.js';
 
 /** 前回の結果の文（設定・今日タブに出す）。error が true なら目立たせる */
 export const RESULT_TEXT = Object.freeze({
@@ -129,6 +130,8 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     // 模試の途中保存：ここから自分のファイルを作るまで await をはさまない（この端末で解き進めた分を上書きしないように、読み直してから合わせる）
     const at = now();
     const mockPlan = syncMockProgress({ remotes, runIds: runs2.map((r) => r.runId), packIds: packList.map((x) => x.packId), storage, now: at });
+    // 模試ごとの制限時間・合格の目安（画面で上書きした値）：キーごとに新しい方（設計書 24）
+    const cfgPlan = syncMockConfig({ remotes, packIds: packList.map((x) => x.packId), storage });
     if (mockPlan.changedKeys.length && onMocks) {
       try {
         onMocks(mockPlan.changedKeys);
@@ -139,7 +142,7 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     const file = buildSyncFile({
       deviceId: selfId, deviceName: state.deviceName, appVersion, now: at,
       attempts: attempts2, runs: runs2, settings: localSyncSettings(nextSettings, state), tombstones: state.tombstones,
-      packs: packList, mocks: mockSyncPayload(mockPlan.progress, mockPlan.gone),
+      packs: packList, mocks: mockSyncPayload(mockPlan.progress, mockPlan.gone), mockConfig: cfgPlan.config,
     });
     const text = JSON.stringify(file);
     let wrote = false;
@@ -183,7 +186,7 @@ export async function syncOnce({ db, drive, getSettings, setSettings, appVersion
     );
     const packsChanged = packs.received > 0 || packs.removed > 0;
     return {
-      code, changed: plan.changed || packsChanged || mockPlan.changedKeys.length > 0, packsChanged, mocksChanged: mockPlan.changedKeys,
+      code, changed: plan.changed || packsChanged || mockPlan.changedKeys.length > 0 || cfgPlan.changed, packsChanged, configChanged: cfgPlan.changed, mocksChanged: mockPlan.changedKeys,
       settingsChanged: Object.keys(patch).length > 0, summary: plan.summary, packs, skipped,
     };
   } catch (e) {

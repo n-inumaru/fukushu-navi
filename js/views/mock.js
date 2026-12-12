@@ -4,8 +4,9 @@
 import { answeredCount, clockText, fitProgress, isBlankProgress, loadAllProgress, mockSets, passCount, progressKey, pruneProgress, remainingSec, saveProgress } from '../mock.js';
 import { dateTimeText, esc, num, pct } from '../format.js';
 import { icon } from '../icons.js';
-import { confirmDialog } from '../ui.js';
+import { confirmDialog, openSheet, closeSheet, sheetHead, toast } from '../ui.js';
 import { addGone } from '../mock-sync.js';
+import { effectiveValues, loadMockConfig, pruneMockConfig, resetOverride, saveMockConfig, setOverride } from '../mock-config.js';
 
 export function createMockView(ctx) {
   let sel = null; // 開いているセット { packId, setName }（null ＝一覧）
@@ -14,6 +15,8 @@ export function createMockView(ctx) {
     const [packs, questions, runs] = await Promise.all([ctx.db.getAll('packs'), ctx.db.getAll('questions'), ctx.db.getAll('runs')]);
     packs.sort((a, b) => a.importedAt - b.importedAt || a.title.localeCompare(b.title, 'ja'));
     pruneProgress(packs.map((p) => p.id)); // 削除したパックの途中保存を消す
+    pruneMockConfig(packs.map((p) => p.id)); // 削除したパックの模試の設定も消す（設計書 24）
+    const config = loadMockConfig();
     const byQid = new Map(questions.map((q) => [q.qid, q]));
     const progress = loadAllProgress();
     for (const [k, p] of Object.entries(progress)) {
@@ -24,9 +27,11 @@ export function createMockView(ctx) {
     }
     const list = packs.map((pack) => ({
       pack,
-      sets: mockSets({ pack, questions, runs }).map((s) => {
+      sets: mockSets({ pack, questions, runs, config }).map((s) => {
         const raw = progress[progressKey(pack.id, s.name)];
-        return { ...s, progress: raw ? fitProgress(raw, byQid) : null };
+        const fitted = raw ? fitProgress(raw, byQid) : null;
+        // 制限時間は、いま効いている値（画面で変えた値が途中の模試にも効く。開くときもこの値＝js/mock-exam.js の beginNow）
+        return { ...s, progress: fitted ? { ...fitted, limitSec: s.limitSec } : null };
       }),
     }));
     return { list, byQid };
@@ -41,10 +46,9 @@ export function createMockView(ctx) {
     return { title: '模試', back: false, html: listHtml(data.list, data.byQid) };
   }
 
-  const examLine = (pack, s) => {
+  const examLine = (s) => {
     const parts = [`${num(s.qids.length)}問`, s.limitSec ? `${num(Math.round(s.limitSec / 60))}分` : '時間制限なし'];
-    const need = passCount(s.qids.length, pack.exam.pass);
-    if (need != null) parts.push(`合格の目安 ${Math.round(pack.exam.pass * 100)}%`);
+    if (passCount(s.qids.length, s.pass) != null) parts.push(`合格の目安 ${Math.round(s.pass * 100)}%`);
     return parts.join('・');
   };
 
@@ -82,7 +86,7 @@ export function createMockView(ctx) {
       ? `途中：回答済み ${num(answeredCount(s.progress, byQid))}／${num(s.progress.qids.length)}`
       : last
         ? `前回 ${num(last.score)}／${num(last.total)}・${esc(dateTimeText(last.endedAt))}`
-        : examLine(pack, s);
+        : examLine(s);
     return `
       <button type="button" class="row-btn" data-action="open-set" data-pack="${esc(pack.id)}" data-set="${esc(s.name)}">
         <span class="row-main"><span class="row-name">${esc(s.name)}</span><span class="row-sub">${sub}</span></span>
@@ -95,11 +99,12 @@ export function createMockView(ctx) {
 
   function setHtml(pack, s, byQid) {
     const p = s.progress;
-    const need = passCount(s.qids.length, pack.exam.pass);
+    const need = passCount(s.qids.length, s.pass);
+    const changed = '<small class="muted">（変更済み）</small>';
     const info = [
       ['問題', `${num(s.qids.length)}問`],
-      ['制限時間', s.limitSec ? `${num(Math.round(s.limitSec / 60))}分` : 'なし'],
-      ['合格の目安', need != null ? `${Math.round(pack.exam.pass * 100)}%（${num(need)}問）` : 'なし'],
+      ['制限時間', `${s.limitSec ? `${num(Math.round(s.limitSec / 60))}分` : 'なし'}${s.overrideLimit ? changed : ''}`],
+      ['合格の目安', `${need != null ? `${Math.round(s.pass * 100)}%（${num(s.qids.length)}問中${num(need)}問）` : 'なし'}${s.overridePass ? changed : ''}`],
     ];
     const left = p ? remainingSec(p) : null;
     const startCard = p
@@ -117,7 +122,8 @@ export function createMockView(ctx) {
       <section class="card">
         <p class="card-sub">${esc(pack.title)}</p>
         <ul class="modal-list mock-info">${info.map(([k, v]) => `<li><span>${k}</span><b>${v}</b></li>`).join('')}</ul>
-        ${pack.exam.passNote && need != null ? `<p class="hint">合格の目安：${esc(pack.exam.passNote)}</p>` : ''}
+        ${pack.exam.passNote && need != null && s.pass === pack.exam.pass ? `<p class="hint">合格の目安：${esc(pack.exam.passNote)}</p>` : ''}
+        <button type="button" class="btn btn-sm mt-12" data-action="mock-config">時間と目安を変える</button>
       </section>
       ${startCard}
       <ul class="mock-rules hint">
@@ -149,6 +155,140 @@ export function createMockView(ctx) {
         .join('')}</div>`;
   }
 
+  // ---- 時間と目安を変える（シート。設計書 24） ----
+
+  /** いま開いているシートの { pack, set, none: { limit, pass } }（閉じたら null） */
+  let cfg = null;
+  const cfgEl = () => document.querySelector('#sheet .sheet-inner');
+
+  async function openConfig() {
+    if (!sel) return;
+    const data = await load();
+    const found = data.list.find((x) => x.pack.id === sel.packId);
+    const set = found?.sets.find((s) => s.name === sel.setName);
+    if (!set) return;
+    const pack = found.pack;
+    const packLimit = set.packLimitMin != null ? `${num(set.packLimitMin)}分` : 'なし';
+    const packPass = set.packPass != null ? `${Math.round(set.packPass * 100)}%` : 'なし';
+    cfg = { pack, set, none: { limit: set.limitMin == null, pass: set.pass == null } };
+    const limitVal = set.limitMin ?? set.packLimitMin;
+    const passVal = set.pass ?? set.packPass;
+    const toggle = (field, label) => `<button type="button" class="btn btn-sm cfg-none" data-action="cfg-none" data-field="${field}" aria-pressed="${cfg.none[field]}">${label}</button>`;
+    openSheet(`
+      ${sheetHead('時間と目安を変える')}
+      <p class="hint cfg-lead">「${esc(set.name)}」だけの設定です。ほかの模試や、パックそのものは変わりません。過去の結果の判定も、解いたときのままです。</p>
+      <div class="field">
+        <span class="field-label">制限時間</span>
+        <div class="cfg-line">
+          <input id="cfg-limit" class="input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" aria-label="制限時間（分）" value="${limitVal != null ? Math.round(limitVal) : ''}">
+          <span class="cfg-unit">分</span>
+          ${toggle('limit', '時間制限なし')}
+        </div>
+        <span class="field-hint">パックの値：${packLimit}</span>
+      </div>
+      <div class="field">
+        <span class="field-label">合格の目安（正答率）</span>
+        <div class="cfg-line">
+          <input id="cfg-pass" class="input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" aria-label="合格の目安（%）" value="${passVal != null ? Math.round(passVal * 100) : ''}">
+          <span class="cfg-unit">%</span>
+          ${toggle('pass', '目安なし')}
+        </div>
+        <span class="field-hint">パックの値：${packPass}</span>
+      </div>
+      <p class="cfg-msg" id="cfg-msg" role="alert"></p>
+      <div class="btn-col">
+        <button type="button" class="btn btn-primary btn-block" id="cfg-save" data-action="cfg-save">保存</button>
+        <button type="button" class="btn btn-block" id="cfg-reset" data-action="cfg-reset" ${set.overrideLimit || set.overridePass ? '' : 'disabled'}>パックの値に戻す</button>
+      </div>`);
+    const el = cfgEl();
+    el.addEventListener('input', cfgRefresh);
+    for (const input of el.querySelectorAll('input')) {
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          input.blur();
+        }
+      });
+    }
+    document.getElementById('sheet').addEventListener('close', () => (cfg = null), { once: true });
+    cfgRefresh();
+  }
+
+  /** 入力を読む。{ limit, pass }：それぞれ { none: true } か { n } か { error } */
+  function cfgRead() {
+    const el = cfgEl();
+    const one = (id, none, max, what) => {
+      if (none) return { none: true };
+      const t = el.querySelector(id).value.normalize('NFKC').trim();
+      if (!t) return { error: `${what}を入れてください` };
+      if (!/^\d+$/.test(t) || Number(t) < 1 || Number(t) > max) return { error: `${what}は 1〜${max} の整数で入れてください` };
+      return { n: Number(t) };
+    };
+    return { limit: one('#cfg-limit', cfg.none.limit, 1440, '制限時間（分）'), pass: one('#cfg-pass', cfg.none.pass, 100, '合格の目安（%）') };
+  }
+
+  function cfgRefresh() {
+    const el = cfgEl();
+    if (!cfg || !el) return;
+    for (const f of ['limit', 'pass']) {
+      el.querySelector(`#cfg-${f}`).disabled = cfg.none[f];
+      el.querySelector(`.cfg-none[data-field="${f}"]`).setAttribute('aria-pressed', String(cfg.none[f]));
+    }
+    const r = cfgRead();
+    const error = r.limit.error || r.pass.error || '';
+    el.querySelector('#cfg-msg').textContent = error;
+    el.querySelector('#cfg-save').disabled = !!error;
+  }
+
+  function cfgToggle(field) {
+    if (!cfg || !(field in cfg.none)) return;
+    cfg.none[field] = !cfg.none[field];
+    cfgRefresh();
+  }
+
+  /** 保存する（reset ＝パックの値に戻す）。パックの値と同じ値は、上書きとして残さない */
+  async function cfgSave(reset) {
+    if (!cfg || !sel) return;
+    const { pack, set } = cfg;
+    const now = Date.now();
+    const before = loadMockConfig();
+    let next;
+    if (reset) next = resetOverride(before, pack.id, set.name, now);
+    else {
+      const r = cfgRead();
+      if (r.limit.error || r.pass.error) return;
+      const patch = {
+        limitMin: r.limit.none ? (set.packLimitMin == null ? null : 0) : set.packLimitMin != null && Math.round(set.packLimitMin) === r.limit.n ? null : r.limit.n,
+        pass: r.pass.none ? (set.packPass == null ? null : 0) : set.packPass != null && Math.round(set.packPass * 100) === r.pass.n ? null : r.pass.n / 100,
+      };
+      next = setOverride(before, pack.id, set.name, patch, now);
+    }
+    const after = effectiveValues(pack, set.name, next);
+    if (after.limitMin === set.limitMin && after.pass === set.pass) {
+      closeSheet(); // 効く値が変わらない（何もしない）
+      return;
+    }
+    // 途中の模試があって、短くした結果、残り時間が 0 以下になるときは、保存の前に確かめる
+    const p = set.progress;
+    if (p && after.limitSec != null && after.limitMin !== set.limitMin && after.limitSec - p.usedMs / 1000 <= 0) {
+      const yes = await confirmDialog({
+        title: '制限時間を変えますか？',
+        message: '続きから開くと、すぐに採点されます。変えますか？',
+        okLabel: '変える',
+        danger: true,
+      });
+      if (!yes) return;
+    }
+    if (!saveMockConfig(next)) {
+      toast('保存できませんでした。端末の空き容量を確認してください');
+      return;
+    }
+    closeSheet();
+    toast(reset ? 'パックの値に戻しました' : '保存しました');
+    ctx.runEnded?.(); // 同期がオンなら、ほかの端末にも渡す
+    ctx.render();
+  }
+
   async function onAction(btn) {
     if (btn.getAttribute('aria-disabled') === 'true') return;
     switch (btn.dataset.action) {
@@ -160,6 +300,18 @@ export function createMockView(ctx) {
         break;
       case 'mock-start':
         if (sel) await ctx.startMock({ ...sel });
+        break;
+      case 'mock-config':
+        await openConfig();
+        break;
+      case 'cfg-none':
+        cfgToggle(btn.dataset.field);
+        break;
+      case 'cfg-save':
+        await cfgSave(false);
+        break;
+      case 'cfg-reset':
+        await cfgSave(true);
         break;
       case 'mock-restart': {
         if (!sel) break;

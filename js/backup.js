@@ -1,6 +1,7 @@
 // バックアップ（設計書 3-8・フェーズ5）。書き出し・読み込み。
 //
-// - 書き出すもの：解いた記録（attempts）・間隔反復の状態（srs）・回（runs）・設定のうち1日の目標と区切り。
+// - 書き出すもの：解いた記録（attempts）・間隔反復の状態（srs）・回（runs）・設定のうち1日の目標と区切り・
+//   模試ごとの制限時間・合格の目安を画面で上書きした値（mockConfig。設計書 24）。
 //   問題パック本体は含めない（元のファイルから取り込み直せる）。含めるのは、どのパックの記録かの目印（id・名前・版）だけ
 // - 読み込み：いまの記録を**置き換える**（attempts・srs・runs を全部消して、バックアップのものにする）。1つのトランザクションなので、途中で失敗したらいまの記録は変わらない
 //   ほかの端末の記録とまぜる読み込みは、やらない（間隔反復の状態がまざると、どちらが新しいか決められないため）
@@ -8,6 +9,7 @@
 import { normalizeDayStartHour } from './dates.js';
 import { isValidState } from './srs.js';
 import { RESULT_FORMAT } from './result-export.js';
+import { cleanMockConfig } from './mock-config.js';
 
 export const BACKUP_FORMAT = 'study-navi-backup';
 export const BACKUP_VERSION = 1;
@@ -24,9 +26,9 @@ export function backupFileName(now = Date.now()) {
 /**
  * バックアップを作る（保存はしない）
  * @param {object} db db.js の openDb の戻り値
- * @param {{ settings?: object, appVersion?: string, now?: number }} [opts]
+ * @param {{ settings?: object, appVersion?: string, now?: number, mockConfig?: object }} [opts] mockConfig は js/mock-config.js の loadMockConfig の戻り値
  */
-export async function buildBackup(db, { settings = {}, appVersion = '', now = Date.now() } = {}) {
+export async function buildBackup(db, { settings = {}, appVersion = '', now = Date.now(), mockConfig = {} } = {}) {
   const [packs, attempts, srs, runs] = await Promise.all([db.getAll('packs'), db.getAll('attempts'), db.getAll('srs'), db.getAll('runs')]);
   return {
     format: BACKUP_FORMAT,
@@ -35,6 +37,7 @@ export async function buildBackup(db, { settings = {}, appVersion = '', now = Da
     exportedAt: now,
     settings: { dailyGoal: settings.dailyGoal, dayStartHour: settings.dayStartHour },
     packs: packs.map((p) => ({ id: p.id, title: p.title, version: p.version })),
+    mockConfig: cleanMockConfig(mockConfig),
     attempts: attempts.map(({ id, ...rest }) => rest),
     srs,
     runs,
@@ -104,6 +107,8 @@ export function parseBackup(text) {
       exportedAt: Number.isFinite(raw.exportedAt) ? raw.exportedAt : null,
       appVersion: typeof raw.appVersion === 'string' ? raw.appVersion : '',
       settings,
+      // 模試の設定（設計書 24）。書いていない古いバックアップは null＝いまのまま
+      mockConfig: isObj(raw.mockConfig) ? cleanMockConfig(raw.mockConfig) : null,
       packs: Array.isArray(raw.packs) ? raw.packs.filter((p) => isObj(p) && typeof p.id === 'string').map((p) => ({ id: p.id, title: String(p.title ?? p.id), version: String(p.version ?? '') })) : [],
       attempts,
       srs,

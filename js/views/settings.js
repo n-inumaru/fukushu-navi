@@ -4,6 +4,7 @@
 import { deletePack, packFootprint } from '../packs.js';
 import { importCsv } from '../csv-import.js';
 import { buildBackup, backupFileName, parseBackup, restoreBackup, MAX_BACKUP_BYTES } from '../backup.js';
+import { loadMockConfig, saveMockConfig, pruneMockConfig } from '../mock-config.js';
 import { esc, num, dateText, dateTimeText } from '../format.js';
 import { icon } from '../icons.js';
 import { confirmDialog, alertDialog, toast } from '../ui.js';
@@ -431,7 +432,7 @@ export function createSettingsView(ctx) {
   async function exportBackup() {
     try {
       const now = Date.now();
-      const backup = await buildBackup(ctx.db, { settings: ctx.settings, appVersion: ctx.appVersion, now });
+      const backup = await buildBackup(ctx.db, { settings: ctx.settings, appVersion: ctx.appVersion, now, mockConfig: loadMockConfig() });
       const url = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;
@@ -489,10 +490,16 @@ export function createSettingsView(ctx) {
         danger: true,
       });
       if (!yes) return;
+      const now = Date.now();
       const r = await restoreBackup(ctx.db, b);
       if (b.settings.dailyGoal != null || b.settings.dayStartHour != null) {
         ctx.setSettings(b.settings);
         ctx.sync.touchSettings(['dailyGoal', 'dayStartHour'].filter((k) => b.settings[k] != null));
+      }
+      if (b.mockConfig) {
+        // 模試の設定（設計書 24）：バックアップのもので置き換える（書いていない古いバックアップは、いまのまま）。
+        // 更新時刻は「いま」にして、同期で、ほかの端末の古い上書きに負けないようにする（1日の目標・区切りと同じ）
+        saveMockConfig(Object.fromEntries(Object.entries(b.mockConfig).map(([k, e]) => [k, { ...e, updatedAt: Math.max(now, e.updatedAt) }])));
       }
       ctx.requestPersist();
       ctx.runEnded(); // 同期がオンなら、置き換えた記録を自分のファイルにする
@@ -533,6 +540,7 @@ export function createSettingsView(ctx) {
     try {
       const r = await deletePack(ctx.db, id, { tombstone: true });
       ctx.sync.packDeleted(r.tombstone); // 同期がオンなら墓標を残して、ほかの端末でもパックと記録を消す（オフなら何もしない）
+      pruneMockConfig((await ctx.db.getAll('packs')).map((p) => p.id)); // そのパックの模試の設定も消す（設計書 24）
       toast(`「${pack.title}」を削除しました`);
     } catch (e) {
       console.error(e);

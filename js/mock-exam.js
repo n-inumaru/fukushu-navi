@@ -22,6 +22,7 @@ import {
   saveProgress,
 } from './mock.js';
 import { newerProgress } from './mock-sync.js';
+import { effectiveValues, loadMockConfig } from './mock-config.js';
 import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
 import { dateTimeText, esc, num, pct } from './format.js';
 import { icon } from './icons.js';
@@ -73,7 +74,7 @@ export function createMockExam(ctx) {
   async function beginNow({ packId, setName, fresh }) {
     const { pack, questions, byQid } = await load(packId);
     if (!pack) return;
-    const set = mockSets({ pack, questions }).find((s) => s.name === setName);
+    const set = mockSets({ pack, questions, config: loadMockConfig() }).find((s) => s.name === setName);
     if (!set) {
       toast('このセットには問題がありません');
       return;
@@ -82,9 +83,9 @@ export function createMockExam(ctx) {
     if (p) p = fitProgress(p, byQid);
     if (!p) {
       const orders = Object.fromEntries(set.qids.map((qid) => [qid, optionOrder(byQid.get(qid))]));
-      p = newProgress({ pack, setName, qids: set.qids, orders, now: Date.now() });
+      p = newProgress({ pack, setName, qids: set.qids, orders, now: Date.now(), limitSec: set.limitSec });
     }
-    // 制限時間はパックの今の設定（パックを更新して変わったときも）
+    // 制限時間は、いま効いている値（画面で上書きした値 → セット → パック全体。パックを更新して・画面で変えて変わったときも。設計書 24）
     p = { ...p, limitSec: set.limitSec };
     saveProgress(packId, setName, isBlankProgress(p) ? null : p); // 何も解いていなければ残さない
     S = { mode: 'exam', pack, byQid, p, segAt: null, finishing: false };
@@ -285,8 +286,8 @@ export function createMockExam(ctx) {
                   g.passed ? `合格の目安（${passPct}%＝${num(g.need)}問）に届いています` : `合格の目安（${passPct}%＝${num(g.need)}問）まで、あと${num(g.short)}問`
                 }</p>
           <div class="mock-bar" role="img" aria-label="正答率 ${pct(g.score, g.total)}、合格の目安 ${passPct}%"><span style="width:${(g.ratio * 100).toFixed(1)}%"></span><i style="left:${passPct}%"></i></div>
-          <p class="hint">縦の線＝合格の目安 ${passPct}%${S.pack.exam.passNote ? `（${esc(S.pack.exam.passNote)}）` : ''}</p>`
-              : '<p class="hint">このパックには合格の目安がありません。</p>'
+          <p class="hint">縦の線＝合格の目安 ${passPct}%${S.pack.exam.passNote && g.pass === S.pack.exam.pass ? `（${esc(S.pack.exam.passNote)}）` : ''}</p>`
+              : '<p class="hint">この模試には合格の目安がありません。</p>'
           }
           <p class="card-sub mock-time">${time}${run.timeUp ? '（時間切れで自動採点）' : ''}・${esc(dateTimeText(run.endedAt))}</p>
         </section>
@@ -456,7 +457,9 @@ export function createMockExam(ctx) {
       const prev = await Promise.all(p.qids.map((qid) => ctx.db.get('srs', qid)));
       const srs = new Map(prev.filter(Boolean).map((s) => [s.qid, s]));
       const now = Date.now();
-      const rec = mockRecords({ progress: p, pack, byQid, srs, now, timeUp, dayStartHour: ctx.settings.dayStartHour });
+      // 合格の目安は、採点した時点で効いている値（画面で上書きした値 → セット → パック全体。設計書 24）。runs に保存して、あとで変わっても判定は変えない
+      const { pass } = effectiveValues(pack, p.setName, loadMockConfig());
+      const rec = mockRecords({ progress: p, pack, byQid, srs, now, timeUp, dayStartHour: ctx.settings.dayStartHour, pass });
       await ctx.db.write(['attempts', 'srs', 'runs'], (tx) => {
         for (const x of rec.attempts) tx.put('attempts', x);
         for (const x of rec.states) tx.put('srs', x);

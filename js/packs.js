@@ -1,6 +1,7 @@
 // 問題パック（JSON）の検証と取り込み（設計書 6・7.1）
 //
-// パックの形：{ format: 1, id, title, version, exam: {...}, sets: [{ name, qs: [問題...] }] }
+// パックの形：{ format: 1, id, title, version, exam: {...}, sets: [{ name, limitMin?, pass?, qs: [問題...] }] }
+//   sets[].limitMin（制限時間・分）・sets[].pass（合格の目安の割合）は省略可。あれば exam の値より優先（設計書 24）
 // 問題の形（html5-lv2-mock の window.SETS と同じ。設計書 5.1）：
 //   { id: 'パックID:…', t: 小分類ID, k: 's'|'m'|'w', q: 問題文, c?: コード, o?: 選択肢, a: 正解,
 //     e?: 解説, w?: 選択肢ごとの解説, n?: 補足, fix?: 選択肢を並べ替えない }
@@ -67,6 +68,7 @@ export function validatePack(raw) {
     const where = `セット${si + 1}`;
     if (!isObj(set) || !isText(set.name) || set.name.length > 200) return err(`${where}：name（セットの名前）がありません`);
     const name = set.name.trim();
+    const setExam = validateSetExam(set, name, err);
     if (seenSet.has(name)) err(`${where}：セットの名前「${name}」が重複しています`);
     seenSet.add(name);
     if (!Array.isArray(set.qs) || !set.qs.length) return err(`「${name}」：qs（問題）がありません`);
@@ -80,10 +82,24 @@ export function validatePack(raw) {
       seenQid.add(clean.id);
       qs.push(clean);
     });
-    pack.sets.push({ name, qs });
+    pack.sets.push({ name, ...setExam, qs });
   });
   if (unknown.size) warnings.push(`知らない項目を無視しました：${[...unknown].join('、')}`);
   return errors.length ? fail() : { ok: true, pack, warnings };
+}
+
+/** セットごとの制限時間・合格の目安（設計書 24）。正しい項目だけ返す。まちがいはどのセットの値かを添えて err に出す */
+function validateSetExam(set, name, err) {
+  const out = {};
+  if (set.limitMin !== undefined) {
+    if (typeof set.limitMin === 'number' && set.limitMin > 0 && set.limitMin <= 1440) out.limitMin = set.limitMin;
+    else err(`セット「${name}」の limitMin（制限時間・分）は 1〜1440 の数にしてください`);
+  }
+  if (set.pass !== undefined) {
+    if (typeof set.pass === 'number' && set.pass > 0 && set.pass <= 1) out.pass = set.pass;
+    else err(`セット「${name}」の pass（合格の目安）は 0 より大きく 1 以下の数にしてください（例 0.7）`);
+  }
+  return out;
 }
 
 function validateExam(exam, err, warnings) {
@@ -201,6 +217,9 @@ function validateQuestion(q, { packId, exam, where, err, unknown }) {
   return bad ? null : out;
 }
 
+/** セットの limitMin・pass だけ取り出す（ないものは入れない。キーの順は limitMin → pass で固定＝ハッシュが端末で同じになる） */
+const setExamOf = (s) => ({ ...(s.limitMin !== undefined ? { limitMin: s.limitMin } : {}), ...(s.pass !== undefined ? { pass: s.pass } : {}) });
+
 /**
  * 検証済みのパック → 保存する形（packs ストアの1件と、questions ストアの問題）
  * @returns {{ pack: object, questions: object[] }}
@@ -220,7 +239,7 @@ export function packToRecords(pack, { now = Date.now() } = {}) {
       version: pack.version,
       importedAt: now,
       exam: pack.exam,
-      sets: pack.sets.map((s) => ({ name: s.name, count: s.qs.length })),
+      sets: pack.sets.map((s) => ({ name: s.name, count: s.qs.length, ...setExamOf(s) })),
     },
     questions,
   };
@@ -319,6 +338,7 @@ export function packFromRecords(packRec, questions) {
     exam: packRec.exam,
     sets: packRec.sets.map((s) => ({
       name: s.name,
+      ...setExamOf(s),
       qs: bySet.get(s.name).map(({ qid, packId, setName, no, order, removed, ...body }) => ({ id: qid, ...body })),
     })),
   };

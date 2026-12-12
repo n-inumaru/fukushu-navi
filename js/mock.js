@@ -1,6 +1,7 @@
 // 模試モード（「模試」タブ。設計書 4・10 のフェーズ4）。画面に依存しない純粋な関数
 //
-// - 1回の模試＝パックの1つのセットを、本番形式で解く（制限時間はパックの exam.limitMin。なければ時間制限なし）
+// - 1回の模試＝パックの1つのセットを、本番形式で解く（制限時間・合格の目安は js/mock-config.js の決まり方：
+//   画面で上書きした値 → セットの値 → パック全体の exam の値 → なし＝時間制限なし・目安と比べない）
 // - 途中の答え・見直しの印・使った時間は「途中保存」（localStorage）に置く。アプリを閉じても続きから解ける。
 //   時間は画面を開いている間だけ進む（閉じている間・ほかのアプリにいる間は止まる）
 // - 採点のときに、全問の記録（attempts。mode 'mock'）・間隔反復の状態（srs）・模試の回（runs）をまとめて作る。
@@ -10,6 +11,7 @@ import { DEFAULT_DAY_START_HOUR } from './dates.js';
 import { activeQuestions, recordAnswer } from './practice.js';
 import { areaOf } from './stats.js';
 import { isAnswered, isCorrect } from './grade.js';
+import { effectiveValues } from './mock-config.js';
 
 export const MOCK_KEY = 'study-navi:mock';
 /** 残り時間がこれ以下になったら、時計の色を変える（秒） */
@@ -38,17 +40,19 @@ export function clockText(sec) {
 
 /**
  * パックの模試セットの一覧（パックの sets の並び。パックから消えた問題は除く）
- * @param {{ pack: object, questions: object[], runs?: object[] }} p runs は全部渡してよい（このパックの mode 'mock' だけ使う）
- * @returns {{ name: string, qids: string[], limitSec: number|null, runs: object[] }[]} runs は新しい順
+ * @param {{ pack: object, questions: object[], runs?: object[], config?: object }} p runs は全部渡してよい（このパックの mode 'mock' だけ使う）。
+ *   config は模試の設定（js/mock-config.js の loadMockConfig の戻り値。なければパックの値だけ）
+ * @returns {{ name: string, qids: string[], limitSec: number|null, limitMin: number|null, pass: number|null,
+ *            packLimitMin: number|null, packPass: number|null, overrideLimit: boolean, overridePass: boolean, runs: object[] }[]} runs は新しい順
  */
-export function mockSets({ pack, questions, runs = [] }) {
+export function mockSets({ pack, questions, runs = [], config = {} }) {
   const qs = activeQuestions(questions, pack.id);
   const mine = runs.filter((r) => r.mode === 'mock' && r.packId === pack.id).sort((a, b) => b.endedAt - a.endedAt);
   return (pack.sets || [])
     .map((s) => ({
       name: s.name,
       qids: qs.filter((q) => q.setName === s.name).map((q) => q.qid),
-      limitSec: limitSecOf(pack.exam),
+      ...effectiveValues(pack, s.name, config),
       runs: mine.filter((r) => r.setName === s.name),
     }))
     .filter((s) => s.qids.length > 0);
@@ -63,7 +67,7 @@ export function mockSets({ pack, questions, runs = [] }) {
  * @param {{ pack: object, setName: string, qids: string[], orders?: Record<string, number[]>, now: number, rand?: () => number }} p
  *   orders は qid → 表示する選択肢の順番（元の番号）。続きから解いても同じ並びにするため、ここに入れておく
  */
-export function newProgress({ pack, setName, qids, orders = {}, now, rand = Math.random }) {
+export function newProgress({ pack, setName, qids, orders = {}, now, rand = Math.random, limitSec }) {
   return {
     v: 1,
     packId: pack.id,
@@ -77,7 +81,7 @@ export function newProgress({ pack, setName, qids, orders = {}, now, rand = Math
     idx: 0,
     usedMs: 0,
     spent: {},
-    limitSec: limitSecOf(pack.exam),
+    limitSec: limitSec !== undefined ? limitSec : effectiveValues(pack, setName).limitSec,
     savedAt: now,
     editedAt: now,
   };
@@ -231,13 +235,14 @@ const emptyAnswer = (q) => (q.k === 'w' ? '' : []);
 
 /**
  * 採点（保存はしない）
- * @param {{ exam: object, qids: string[], byQid: Map<string, object>, answers: Record<string, any>, flags?: string[] }} p
+ * @param {{ exam: object, qids: string[], byQid: Map<string, object>, answers: Record<string, any>, flags?: string[], pass?: number|null }} p
+ *   pass＝このセットの合格の目安（割合）。渡さなければ exam.pass。null ＝目安と比べない
  * @returns {{ score: number, total: number, ratio: number, pass: number|null, need: number|null, passed: boolean|null, short: number|null,
  *            areas: { id: string, name: string, correct: number, total: number }[],
  *            items: { qid: string, no: number, answer: any, result: 'ok'|'ng', answered: boolean, flagged: boolean }[] }}
  *   need＝合格の目安の正解数、short＝目安まで足りない数（届いていれば 0）。パックに合格の目安がなければ null
  */
-export function gradeMock({ exam, qids, byQid, answers, flags = [] }) {
+export function gradeMock({ exam, qids, byQid, answers, flags = [], pass: passIn }) {
   const flagged = new Set(flags);
   const items = [];
   for (const qid of qids) {
@@ -250,7 +255,8 @@ export function gradeMock({ exam, qids, byQid, answers, flags = [] }) {
   }
   const total = items.length;
   const score = items.filter((x) => x.result === 'ok').length;
-  const pass = typeof exam?.pass === 'number' ? exam.pass : null;
+  const wanted = passIn !== undefined ? passIn : exam?.pass;
+  const pass = typeof wanted === 'number' ? wanted : null;
   const need = passCount(total, pass);
   const areas = (exam?.areas || [])
     .map(([id, name]) => {
@@ -281,10 +287,11 @@ export function gradeMock({ exam, qids, byQid, answers, flags = [] }) {
  * @param {number} p.now 採点した時刻
  * @param {boolean} [p.timeUp] 時間切れで採点したか
  * @param {number} [p.dayStartHour]
+ * @param {number|null} [p.pass] このセットの合格の目安（いま効いている値。渡さなければパック全体の exam.pass）。runs の pass・passed になる
  * @returns {{ grade: object, attempts: object[], states: object[], run: object }}
  */
-export function mockRecords({ progress, pack, byQid, srs, now, timeUp = false, dayStartHour = DEFAULT_DAY_START_HOUR }) {
-  const grade = gradeMock({ exam: pack.exam, qids: progress.qids, byQid, answers: progress.answers, flags: progress.flags });
+export function mockRecords({ progress, pack, byQid, srs, now, timeUp = false, dayStartHour = DEFAULT_DAY_START_HOUR, pass }) {
+  const grade = gradeMock({ exam: pack.exam, qids: progress.qids, byQid, answers: progress.answers, flags: progress.flags, pass });
   const attempts = [];
   const states = [];
   for (const it of grade.items) {
@@ -328,12 +335,13 @@ export function mockRecords({ progress, pack, byQid, srs, now, timeUp = false, d
 }
 
 /**
- * 保存した模試の回から、採点の結果を作り直す（模試タブの「結果を見る」）。いまの問題で採点し直す
+ * 保存した模試の回から、採点の結果を作り直す（模試タブの「結果を見る」）。いまの問題で採点し直す。
+ * 合格の目安は解いたときの値（run.pass。設計書 24）。run に pass の項目がない古い回だけ exam.pass
  * @param {{ run: object, attempts: object[], byQid: Map<string, object>, exam: object }} p attempts は全部渡してよい（この回の分だけ使う）
  */
 export function rebuildGrade({ run, attempts, byQid, exam }) {
   const mine = attempts.filter((a) => a.runId === run.runId);
   const answers = Object.fromEntries(mine.map((a) => [a.qid, a.answer]));
   const qids = (Array.isArray(run.qids) && run.qids.length ? run.qids : mine.map((a) => a.qid)).filter((qid) => byQid.has(qid));
-  return gradeMock({ exam, qids, byQid, answers, flags: run.flagged || [] });
+  return gradeMock({ exam, qids, byQid, answers, flags: run.flagged || [], pass: 'pass' in run ? run.pass : undefined });
 }

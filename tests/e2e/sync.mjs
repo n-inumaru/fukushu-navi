@@ -505,6 +505,53 @@ ok((await fileMocks(A)).length === 0, 'A のファイルにも途中保存はな
 await B.p.click('.quiz-bar [data-action="mock-exit"]');
 await B.p.waitForSelector('[data-action="mock-start"]');
 
+step('模試の設定の同期：A で変えた時間と目安が B に入る。B の新しい変更が A に入る。パックの値に戻すと、古い上書きは生き返らない（設計書 24）');
+const CFG_KEY = JSON.stringify(['sample', 'サンプル1']);
+const cfgOf = (dev) => dev.p.evaluate((k) => JSON.parse(localStorage.getItem('study-navi:mock-config') || 'null')?.[k] ?? null, CFG_KEY);
+const fileCfg = async (dev) => (await fileOf(dev)).mockConfig?.[CFG_KEY] ?? null;
+const sheetClosedOn = (dev) => dev.p.waitForFunction(() => !document.getElementById('sheet').open);
+/** 模試のセットの画面で「時間と目安を変える」→ 入力 → 保存（reset ＝パックの値に戻す） */
+async function changeConfig(dev, iso, { limit, pass, reset = false }) {
+  await dev.p.clock.setFixedTime(new Date(iso));
+  await openMockSet(dev);
+  await dev.p.click('[data-action="mock-config"]');
+  await dev.p.waitForFunction(() => document.getElementById('sheet').open);
+  if (reset) await dev.p.click('#cfg-reset');
+  else {
+    if (limit !== undefined) await dev.p.fill('#cfg-limit', limit);
+    if (pass !== undefined) await dev.p.fill('#cfg-pass', pass);
+    await dev.p.click('#cfg-save');
+  }
+  await sheetClosedOn(dev);
+}
+await changeConfig(A, '2026-12-06T23:10:00+09:00', { limit: '25', pass: '80' });
+const ca = await cfgOf(A);
+ok(ca && ca.limitMin === 25 && ca.pass === 0.8, `A：25分・80% を保存（${JSON.stringify(ca)}）`);
+await until(async () => (await fileCfg(A))?.limitMin === 25, 'A：変えたあとの同期で、A のファイルの mockConfig に入る');
+await comeBack(B, '2026-12-06T23:11:00+09:00');
+await until(async () => (await cfgOf(B))?.limitMin === 25, 'B：画面に戻ったときの同期で、A の設定が入る');
+ok(JSON.stringify(await cfgOf(B)) === JSON.stringify(ca), 'B の設定は A と同じ（時刻も）');
+await openMockSet(B);
+ok((await flat(B, '.mock-info')).includes('制限時間25分（変更済み）') && (await flat(B, '.mock-info')).includes('合格の目安80%（10問中8問）（変更済み）'), 'B：セットの画面に 25分・80%（10問中8問）');
+await shot(B, 'mock-config-synced', false);
+await changeConfig(B, '2026-12-06T23:12:00+09:00', { pass: '60' });
+await until(async () => (await fileCfg(B))?.pass === 0.6, 'B：目安を60%にして同期');
+await comeBack(A, '2026-12-06T23:13:00+09:00');
+await until(async () => (await cfgOf(A))?.pass === 0.6, 'A：B の新しい設定（60%）が入る');
+ok((await cfgOf(A)).limitMin === 25, 'A：時間は 25分のまま（B の設定に両方の項目が入っているため）');
+await changeConfig(A, '2026-12-06T23:14:00+09:00', { reset: true });
+const reset = await cfgOf(A);
+ok(Object.keys(reset).join() === 'updatedAt', `A：パックの値に戻した（項目なし・updatedAt だけ。${JSON.stringify(reset)}）`);
+await until(async () => Object.keys((await fileCfg(A)) ?? {}).join() === 'updatedAt', 'A のファイルにも「戻した」印が載る');
+await comeBack(B, '2026-12-06T23:15:00+09:00');
+await until(async () => Object.keys((await cfgOf(B)) ?? {}).join() === 'updatedAt', 'B：戻した設定が伝わる（B の古い上書きは消える）');
+await openMockSet(B);
+ok((await flat(B, '.mock-info')).includes('制限時間10分') && (await flat(B, '.mock-info')).includes('合格の目安70%（10問中7問）') && (await B.p.locator('.mock-info .muted').count()) === 0, 'B：パックの値（10分・70%）に戻った');
+await comeBack(A, '2026-12-06T23:16:00+09:00');
+ok(Object.keys((await cfgOf(A)) ?? {}).join() === 'updatedAt', 'A：B のファイルの古い上書きが生き返らない');
+ok(JSON.stringify(await cfgOf(A)) === JSON.stringify(await cfgOf(B)), 'A と B の設定が同じ');
+ok(!JSON.stringify(await fileOf(A)).includes(FAKE_EMAIL), '同期のファイルにメールアドレスは入らない（mockConfig を足しても）');
+
 step('バックアップの読み込み：同期がオンなら、確認ダイアログに同期との関係を出す');
 await B.p.click('[data-tab="settings"]');
 const backup = { format: 'study-navi-backup', version: 1, appVersion: '0.8.0', exportedAt: Date.parse('2026-12-01T12:00:00Z'), settings: { dailyGoal: 20, dayStartHour: 4 }, packs: [], attempts: [], srs: [], runs: [] };
