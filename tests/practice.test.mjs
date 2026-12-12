@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validatePack, packToRecords, importPack, deletePack, packFootprint } from '../js/packs.js';
-import { activeQuestions, MAX_MS, packOverview, practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary, wrongQids } from '../js/practice.js';
+import { activeQuestions, changeConf, MAX_MS, packOverview, practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary, wrongQids } from '../js/practice.js';
 import { answer, replay, review } from '../js/srs.js';
 import { loadSettings, saveSettings, sanitizeSettings, DEFAULT_SETTINGS, SETTINGS_KEY, APP_NAME } from '../js/settings.js';
 import { richText, pct } from '../js/format.js';
@@ -208,4 +208,68 @@ test("設定：todayPack の既定は 'all'。文字列でない値・空は 'al
   assert.equal(saveSettings({ todayPack: 'html5-lv2' }, storage).todayPack, 'html5-lv2');
   assert.equal(loadSettings(storage).todayPack, 'html5-lv2');
   assert.equal(saveSettings({ dailyGoal: 30 }, storage).todayPack, 'html5-lv2', 'ほかの項目を変えても残る');
+});
+
+// ---------------------------------------------------------------- 自信の切り替え（設計書 24）
+
+const rec = (qid, result, ts, extra = {}) => ({ id: ts, qid, ts, mode: 'practice', result, conf: null, ...extra });
+
+test('自信の切り替え：自信あり→あやふや・あやふや→自信あり。記録の conf・confAt と srs が変わる', () => {
+  const t = at(2026, 12, 5, 21);
+  const list = [rec('p:1', 'ok', t, { conf: 'sure' })];
+  const before = replay(list, 4);
+  const toUnsure = changeConf({ attempts: list, match: (a) => a.id === t, conf: 'unsure', now: t + 5000, dayStartHour: 4 });
+  assert.equal(toUnsure.attempt.conf, 'unsure');
+  assert.equal(toUnsure.attempt.confAt, t + 5000);
+  assert.equal(toUnsure.attempt.id, t, '連番 id はそのまま（同じ記録を書き直す）');
+  assert.equal(toUnsure.state.qid, 'p:1');
+  assert.notEqual(toUnsure.state.due, before.due, 'あやふやは早く出る');
+  assert.equal(list[0].conf, 'sure', '渡した記録は書き換えない');
+  // 逆向き：あやふや → 自信あり で、元の状態に戻る
+  const back = changeConf({ attempts: [toUnsure.attempt], match: (a) => a.id === t, conf: 'sure', now: t + 9000, dayStartHour: 4 });
+  assert.equal(back.attempt.conf, 'sure');
+  assert.equal(back.attempt.confAt, t + 9000);
+  const { qid, ...state } = back.state;
+  assert.deepEqual(state, before);
+});
+
+test('自信の切り替え：初めて選ぶ（conf なし）ときも confAt が入る。同じ自信・誤答・見つからない記録は何もしない', () => {
+  const t = at(2026, 12, 5, 21);
+  const first = changeConf({ attempts: [rec('p:1', 'ok', t)], match: (a) => a.ts === t, conf: 'sure', now: t + 10 });
+  assert.equal(first.attempt.conf, 'sure');
+  assert.equal(first.attempt.confAt, t + 10);
+  assert.equal(changeConf({ attempts: [rec('p:1', 'ok', t, { conf: 'sure' })], match: () => true, conf: 'sure', now: t + 10 }), null, '同じ自信');
+  assert.equal(changeConf({ attempts: [rec('p:1', 'ng', t)], match: () => true, conf: 'sure', now: t + 10 }), null, '誤答は誤答のまま');
+  assert.equal(changeConf({ attempts: [rec('p:1', 'ok', t)], match: () => false, conf: 'sure', now: t + 10 }), null, '見つからない');
+  assert.equal(changeConf({ attempts: [rec('p:1', 'ok', t)], match: () => true, conf: 'どちらでもない', now: t + 10 }), null, '知らない自信');
+});
+
+test('自信の切り替え：confAt は前の confAt より必ず新しくなる（時計が戻っていても）', () => {
+  const t = at(2026, 12, 5, 21);
+  const r = changeConf({ attempts: [rec('p:1', 'ok', t, { conf: 'sure', confAt: t + 100000 })], match: () => true, conf: 'unsure', now: t + 5 });
+  assert.equal(r.attempt.confAt, t + 100001);
+});
+
+test('自信の切り替え：あとに別の記録があっても、srs は全部の記録から作り直す（replay と同じ）', () => {
+  const day1 = at(2026, 12, 1, 21);
+  const day9 = at(2026, 12, 9, 21);
+  // 12/1 に正解（自信あり）→ 12/9 に不正解。12/1 の自信を あやふや に変える
+  const list = [rec('p:1', 'ok', day1, { conf: 'sure' }), rec('p:1', 'ng', day9)];
+  const r = changeConf({ attempts: list, match: (a) => a.ts === day1, conf: 'unsure', now: at(2026, 12, 10), dayStartHour: 4 });
+  const expected = replay([{ ...list[0], conf: 'unsure', confAt: at(2026, 12, 10) }, list[1]], 4);
+  const { qid, ...state } = r.state;
+  assert.deepEqual(state, expected);
+  assert.equal(state.reps, 0, '最後の不正解が残っている');
+  assert.equal(state.last, '2026-12-09');
+});
+
+test('自信の切り替え：画面で解いたときの記録と srs が、あとから選んだ自信と同じ結果になる（recordAnswer と同じ）', () => {
+  const v = validatePack(samplePack());
+  const q = packToRecords(v.pack).questions[0];
+  const now = at(2026, 12, 5, 21);
+  const ans = (conf) => recordAnswer({ q, answer: [0], conf, prev: null, now, ms: 1000, runId: 'r', mode: 'practice', dayStartHour: 4 });
+  const first = ans(null); // 答え合わせの時点（自信なし＝あやふや扱い）
+  const viaChange = changeConf({ attempts: [{ ...first.attempt, id: 1 }], match: (a) => a.id === 1, conf: 'sure', now: now + 3000, dayStartHour: 4 });
+  assert.deepEqual(viaChange.state, ans('sure').state);
+  assert.equal(viaChange.attempt.conf, 'sure');
 });

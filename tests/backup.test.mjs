@@ -106,3 +106,27 @@ test('CSV の取り込み後に書き出して読み込んでも、記録は同�
   assert.equal((await to.getAll('attempts'))[0].source, 'csv');
   assert.equal((await to.getAll('runs'))[0].source, 'csv');
 });
+
+test('confAt（自信を選んだ時刻。設計書 24）：書き出しと読み込みで残る。数でない・0 以下は落とす', async () => {
+  const from = await freshDb();
+  await importPack(from, samplePackText());
+  await from.put('attempts', { qid: 'sample:1-001', ts: at(2026, 12, 1), mode: 'practice', result: 'ok', conf: 'unsure', confAt: at(2026, 12, 1, 12, 5), answer: [0], ms: 5000, runId: 'r1' });
+  await from.put('attempts', { qid: 'sample:1-002', ts: at(2026, 12, 2), mode: 'practice', result: 'ok', conf: 'sure', answer: [0], ms: 5000, runId: 'r1' });
+  const text = JSON.stringify(await buildBackup(from));
+  const parsed = parseBackup(text);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.backup.attempts.find((a) => a.qid === 'sample:1-001').confAt, at(2026, 12, 1, 12, 5));
+  assert.ok(!('confAt' in parsed.backup.attempts.find((a) => a.qid === 'sample:1-002')));
+  const to = await freshDb();
+  await importPack(to, samplePackText());
+  await restoreBackup(to, parsed.backup);
+  const row = (await to.getAll('attempts')).find((a) => a.qid === 'sample:1-001');
+  assert.equal(row.conf, 'unsure');
+  assert.equal(row.confAt, at(2026, 12, 1, 12, 5));
+  // 壊れた confAt
+  const bad = JSON.parse(text);
+  bad.attempts[0].confAt = 'あした';
+  bad.attempts[1].confAt = -5;
+  const p2 = parseBackup(JSON.stringify(bad));
+  assert.ok(p2.ok && p2.backup.attempts.every((a) => !('confAt' in a)));
+});

@@ -38,6 +38,12 @@ function solve(dev, qid, result, ts, { conf = result === 'ok' ? 'sure' : null, r
   dev.srs.set(qid, answer(dev.srs.get(qid) ?? null, { result, conf, day: studyDay(ts, dev.settings.dayStartHour) }));
 }
 
+/** 画面で自信を選び直したのと同じ：記録の conf・confAt を直し、srs はその問題の全部の記録から replay（quiz.js の setConf・practice.js の changeConf） */
+function setConfOn(dev, qid, ts, conf, confAt) {
+  dev.attempts = dev.attempts.map((a) => (a.qid === qid && a.ts === ts ? { ...a, conf, confAt } : a));
+  dev.srs.set(qid, replay(dev.attempts.filter((a) => a.qid === qid), dev.settings.dayStartHour));
+}
+
 /** パックの削除（deletePack と同じく、そのパックの問題の記録・srs・回を消して、墓標を残す） */
 function deleteLocalPack(dev, packId, qids, now) {
   const set = new Set(qids);
@@ -58,6 +64,7 @@ function sync(dev, drive, { now = at(2026, 12, 20), reverse = false } = {}) {
   const plan = planSync({ selfId: dev.id, local: dev, remotes });
   const rm = new Set(plan.attempts.removeIds);
   dev.attempts = dev.attempts.filter((a) => !rm.has(a.id));
+  for (const u of plan.attempts.update ?? []) dev.attempts = dev.attempts.map((a) => (a.id === u.id ? u : a));
   for (const a of plan.attempts.add) dev.attempts.push({ ...a, id: dev.nextId++ });
   const rmRuns = new Set(plan.runs.removeIds);
   dev.runs = dev.runs.filter((r) => !rmRuns.has(r.runId)).concat(plan.runs.add);
@@ -492,4 +499,190 @@ test('IndexedDB の2台で：解いた記録が合体し、同じ srs になる�
   await syncDb(ID_A);
   assert.equal(await dbs[ID_A].count('attempts'), 0, '生き返らない');
   for (const db of Object.values(dbs)) db.close();
+});
+
+// ---------------------------------------------------------------- 自信の切り替え（設計書 24）
+
+const T1 = at(2026, 12, 5, 21);
+
+/** 2台が同じ正解の記録（qid＋ts が同じ）を持ち、片方で自信を選び直した状態 */
+function twoWithSameAttempt() {
+  const A = device(ID_A, 'PC');
+  const B = device(ID_B, 'Pixel 9');
+  for (const d of [A, B]) solve(d, 'p:1', 'ok', T1, { conf: 'sure', runId: 'r1' });
+  return [A, B];
+}
+
+test('自信の切り替え：confAt の新しい方の conf が、もう一方の端末にも入り、srs も作り直される', () => {
+  const [A, B] = twoWithSameAttempt();
+  const drive = new Map();
+  sync(A, drive);
+  sync(B, drive);
+  const sure = A.srs.get('p:1');
+  setConfOn(A, 'p:1', T1, 'unsure', T1 + 1000); // A で あやふや に切り替え
+  assert.notDeepEqual(A.srs.get('p:1'), sure, '自信ありとあやふやでは、次に出る日が違う');
+  sync(A, drive);
+  const plan = sync(B, drive);
+  assert.equal(plan.summary.updatedAttempts, 1);
+  assert.equal(plan.summary.addedAttempts, 0);
+  assert.equal(plan.changed, true);
+  assert.deepEqual(plan.srs.put.map((s) => s.qid), ['p:1']);
+  const b = B.attempts.find((a) => a.qid === 'p:1');
+  assert.equal(b.conf, 'unsure');
+  assert.equal(b.confAt, T1 + 1000);
+  assertSrsIsReplay(B);
+  assert.deepEqual(view(A), view(B));
+  // もう1回同期しても変わらない
+  assert.equal(sync(B, drive).changed, false);
+  assert.equal(sync(A, drive).changed, false);
+});
+
+test('自信の切り替え：両方向（あやふや→自信あり も）・古い方（confAt が小さい）は負ける', () => {
+  const [A, B] = twoWithSameAttempt();
+  setConfOn(A, 'p:1', T1, 'unsure', T1 + 1000);
+  setConfOn(B, 'p:1', T1, 'sure', T1 + 5000); // B のほうが新しい
+  const drive = new Map();
+  sync(A, drive);
+  sync(B, drive);
+  sync(A, drive);
+  for (const d of [A, B]) {
+    assert.equal(d.attempts[0].conf, 'sure');
+    assert.equal(d.attempts[0].confAt, T1 + 5000);
+    assertSrsIsReplay(d);
+  }
+  assert.deepEqual(view(A), view(B));
+});
+
+test('自信の切り替え：どの順で同期しても同じ結果（3台。時刻が同じで自信が違っても、どの端末でも同じ）', () => {
+  const run = (order, tie) => {
+    const devs = [device(ID_A), device(ID_B), device(ID_C)];
+    for (const d of devs) solve(d, 'p:1', 'ok', T1, { conf: null }); // 自信を選ぶ前の記録
+    setConfOn(devs[0], 'p:1', T1, 'sure', T1 + 100);
+    setConfOn(devs[1], 'p:1', T1, 'unsure', tie ? T1 + 100 : T1 + 200);
+    // C は選んでいない
+    const by = Object.fromEntries(devs.map((d) => [d.id, d]));
+    const drive = new Map();
+    for (let round = 0; round < 3; round += 1) for (const id of order) sync(by[id], drive);
+    return devs;
+  };
+  for (const tie of [false, true]) {
+    const x = run([ID_A, ID_B, ID_C], tie);
+    const y = run([ID_C, ID_B, ID_A], tie);
+    for (const devs of [x, y]) {
+      assert.deepEqual(view(devs[1]), view(devs[0]));
+      assert.deepEqual(view(devs[2]), view(devs[0]));
+      for (const d of devs) assertSrsIsReplay(d);
+    }
+    assert.deepEqual(view(x[0]), view(y[0]));
+    assert.equal(x[0].attempts[0].conf, 'unsure', tie ? '同じ時刻なら文字の大きい方（unsure）' : '新しい方（B の unsure）');
+  }
+  // 時刻が B のほうが古いとき：A の sure が勝つ
+  const devs = [device(ID_A), device(ID_B)];
+  for (const d of devs) solve(d, 'p:1', 'ok', T1, { conf: null });
+  setConfOn(devs[0], 'p:1', T1, 'sure', T1 + 300);
+  setConfOn(devs[1], 'p:1', T1, 'unsure', T1 + 200);
+  const drive = new Map();
+  sync(devs[0], drive);
+  sync(devs[1], drive);
+  sync(devs[0], drive);
+  assert.equal(devs[0].attempts[0].conf, 'sure');
+  assert.equal(devs[1].attempts[0].conf, 'sure');
+});
+
+test('自信の切り替え：計画は、ほかの端末のファイルを並べる順に依らない（自信が複数の端末で違うとき）', () => {
+  const devs = [device(ID_A), device(ID_B), device(ID_C)];
+  for (const d of devs) solve(d, 'p:1', 'ok', T1, { conf: null });
+  setConfOn(devs[1], 'p:1', T1, 'sure', T1 + 100);
+  setConfOn(devs[2], 'p:1', T1, 'unsure', T1 + 200);
+  const files = [devs[1], devs[2]].map((d) => parseSyncFile(fileOf(d, 1)).file);
+  const p1 = planSync({ selfId: ID_A, local: devs[0], remotes: files });
+  const p2 = planSync({ selfId: ID_A, local: devs[0], remotes: [...files].reverse() });
+  assert.deepEqual(p1, p2);
+  assert.equal(p1.attempts.update[0].conf, 'unsure');
+});
+
+test('自信の切り替え：confAt のない古い記録（古い版の端末・模試・CSV）とは、いまある方が勝つ。confAt のある方が、ない方に勝つ', () => {
+  const [A, B] = twoWithSameAttempt();
+  // 両方 confAt なしで自信が違う（古い版の端末で選んだ）：どちらも動かない
+  B.attempts[0] = { ...B.attempts[0], conf: 'unsure' };
+  const drive = new Map();
+  sync(A, drive);
+  const plan = sync(B, drive);
+  assert.equal(plan.summary.updatedAttempts, 0);
+  assert.equal(B.attempts[0].conf, 'unsure');
+  const planA = sync(A, drive);
+  assert.equal(planA.summary.updatedAttempts, 0);
+  assert.equal(A.attempts[0].conf, 'sure');
+  // A が切り替えた（confAt あり）→ confAt のない B の記録に勝つ
+  setConfOn(A, 'p:1', T1, 'unsure', T1 + 10);
+  setConfOn(A, 'p:1', T1, 'sure', T1 + 20);
+  sync(A, drive);
+  sync(B, drive);
+  assert.equal(B.attempts[0].conf, 'sure');
+  assert.equal(B.attempts[0].confAt, T1 + 20);
+});
+
+test('自信の切り替え：まだ選んでいない記録（conf なし）に、ほかの端末で選んだ自信が入る。誤答・壊れた自信は入らない', () => {
+  const A = device(ID_A);
+  const B = device(ID_B);
+  solve(A, 'p:1', 'ok', T1, { conf: null });
+  solve(B, 'p:1', 'ok', T1, { conf: null });
+  setConfOn(B, 'p:1', T1, 'sure', T1 + 50); // 初めて選んだときも confAt が入る
+  solve(A, 'p:2', 'ng', T1 + 1);
+  solve(B, 'p:2', 'ng', T1 + 1);
+  B.attempts[1] = { ...B.attempts[1], conf: 'sure', confAt: T1 + 99 }; // 誤答に自信がついた壊れた記録
+  solve(A, 'p:3', 'ok', T1 + 2, { conf: 'unsure' });
+  solve(B, 'p:3', 'ok', T1 + 2, { conf: 'unsure' });
+  B.attempts[2] = { ...B.attempts[2], conf: 'どちらでもない', confAt: T1 + 99 };
+  const drive = new Map();
+  sync(B, drive);
+  const plan = sync(A, drive);
+  assert.equal(plan.summary.updatedAttempts, 1);
+  assert.equal(A.attempts.find((a) => a.qid === 'p:1').conf, 'sure');
+  assert.equal(A.attempts.find((a) => a.qid === 'p:2').conf, null);
+  assert.equal(A.attempts.find((a) => a.qid === 'p:3').conf, 'unsure');
+});
+
+test('自信の切り替え：自分の端末にまだない記録は、いちばん新しい自信つきで入る。墓標で消える記録は更新しない', () => {
+  const A = device(ID_A);
+  const B = device(ID_B);
+  const C = device(ID_C);
+  for (const d of [B, C]) solve(d, 'p:1', 'ok', T1, { conf: null });
+  setConfOn(B, 'p:1', T1, 'sure', T1 + 10);
+  setConfOn(C, 'p:1', T1, 'unsure', T1 + 20);
+  const drive = new Map();
+  sync(B, drive);
+  sync(C, drive);
+  const plan = sync(A, drive);
+  assert.equal(plan.summary.addedAttempts, 1);
+  assert.equal(A.attempts[0].conf, 'unsure');
+  assert.equal(A.attempts[0].confAt, T1 + 20);
+  assertSrsIsReplay(A);
+  // 墓標：消えるはずの記録は、自信が新しくても更新されない（消える）
+  const D = device('dddddddd0004');
+  solve(D, 'p:1', 'ok', T1, { conf: 'sure' });
+  D.tombstones = [{ packId: 'p', at: T1 + 1, qids: ['p:1'] }];
+  const gone = planSync({ selfId: D.id, local: D, remotes: [parseSyncFile(fileOf(C, 1)).file] });
+  assert.equal(gone.attempts.update.length, 0);
+  assert.equal(gone.attempts.removeIds.length, 1);
+});
+
+test('自信の切り替え：同期の往復（ファイルに confAt が残る）。IndexedDB に書いて、srs も変わる', async () => {
+  const [A, B] = twoWithSameAttempt();
+  setConfOn(A, 'p:1', T1, 'unsure', T1 + 1000);
+  const parsed = parseSyncFile(fileOf(A, 1));
+  assert.equal(parsed.file.attempts[0].confAt, T1 + 1000);
+  // IndexedDB の端末 B
+  const db = await freshDb();
+  for (const { id, ...a } of B.attempts) await db.put('attempts', a);
+  await db.put('srs', { qid: 'p:1', ...B.srs.get('p:1') });
+  const local = { attempts: await db.getAll('attempts'), runs: [], settings: B.settings, tombstones: [] };
+  const plan = planSync({ selfId: ID_B, local, remotes: [parsed.file] });
+  await applySyncPlan(db, plan);
+  const [row] = await db.getAll('attempts');
+  assert.equal(row.conf, 'unsure');
+  assert.equal(row.confAt, T1 + 1000);
+  assert.equal((await db.getAll('attempts')).length, 1, '記録は増えない（同じ id を書き直す）');
+  const { qid, ...state } = await db.get('srs', 'p:1');
+  assert.deepEqual(state, A.srs.get('p:1'));
 });

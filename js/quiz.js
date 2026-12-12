@@ -3,7 +3,7 @@
 // 答え合わせのたびに attempts・srs・runs を保存する（途中でやめても、解いた分は残る）。
 // 採点・記録・次の状態の計算は js/grade.js・js/practice.js・js/today.js を呼ぶだけ
 
-import { practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary } from './practice.js';
+import { changeConf, practiceList, practiceRun, recordAnswer, scopeLabel, sessionSummary } from './practice.js';
 import { isAnswered, LETTERS, optionOrder, toggleChoice } from './grade.js';
 import { esc, num } from './format.js';
 import { choicesHtml, explainHtml, metaHtml, stemHtml, writtenHtml } from './q-view.js';
@@ -154,7 +154,15 @@ export function createQuiz(ctx) {
         </div>`;
     }
     const last = S.idx === S.qids.length - 1;
-    const confNote = chk.result === 'ok' ? `<p class="quiz-prompt">自信：${chk.conf === 'sure' ? '自信あり' : 'あやふや'}（記録済み）</p>` : '';
+    // 正解した問題（前へで戻ったとき）は、自信を切り替えられる（設計書 24。誤答には出さない）
+    const confNote =
+      chk.result === 'ok'
+        ? `<p class="quiz-prompt">自信：${chk.conf === 'sure' ? '自信あり' : 'あやふや'}（押すと切り替え）</p>
+        <div class="conf-switch">
+          <button type="button" class="btn" data-action="conf" data-v="unsure" aria-pressed="${chk.conf === 'unsure'}">あやふや</button>
+          <button type="button" class="btn" data-action="conf" data-v="sure" aria-pressed="${chk.conf === 'sure'}">自信あり</button>
+        </div>`
+        : '';
     return `
       <div class="quiz-actions${confNote ? ' has-prompt' : ''}">
         ${confNote}
@@ -285,18 +293,33 @@ export function createQuiz(ctx) {
     if (top > window.innerHeight * 0.55) window.scrollBy({ top: top - window.innerHeight * 0.3, behavior: 'smooth' });
   }
 
-  /** 正解したときの「自信あり／あやふや」。記録の自信と、間隔反復の次の状態を直して、次の問題へ */
+  /**
+   * 正解したときの「自信あり／あやふや」（設計書 24）。
+   * 初めて選ぶとき：記録の自信を入れて、次の問題へ。「前へ」で戻った問題で選び直すとき：記録の自信を変えて、その場に留まる。
+   * どちらも、記録（attempts）の conf と confAt（選んだ時刻。同期で新しい方を採る）を直し、
+   * 間隔反復（srs）は、その問題の全部の記録から作り直す（あとに別の記録があっても正しくなる）
+   */
   async function setConf(conf) {
-    const { qid, q } = current();
+    const { qid } = current();
     const c = S.checks.get(qid);
-    if (!c || c.result !== 'ok' || c.conf) return; // 自信を選んだあとは変えない
+    if (!c || c.result !== 'ok' || (conf !== 'sure' && conf !== 'unsure') || c.conf === conf) return;
+    const first = !c.conf;
     S.busy = true;
     try {
-      const rec = recordAnswer({ q, answer: c.answer, conf, prev: c.prev, now: c.now, ms: c.ms, runId: S.runId, mode: mode(), dayStartHour: ctx.settings.dayStartHour });
-      await ctx.db.write(['attempts', 'srs'], (tx) => {
-        if (c.attemptId != null) tx.put('attempts', { ...rec.attempt, id: c.attemptId });
-        tx.put('srs', rec.state);
+      const list = await ctx.db.getAllByIndex('attempts', 'qid', qid);
+      const hit = changeConf({
+        attempts: list,
+        match: (a) => (c.attemptId != null ? a.id === c.attemptId : a.ts === c.now && a.mode === mode()),
+        conf,
+        now: Date.now(),
+        dayStartHour: ctx.settings.dayStartHour,
       });
+      if (hit) {
+        await ctx.db.write(['attempts', 'srs'], (tx) => {
+          tx.put('attempts', hit.attempt);
+          tx.put('srs', hit.state);
+        });
+      }
       c.conf = conf;
     } catch (e) {
       console.error(e);
@@ -305,7 +328,8 @@ export function createQuiz(ctx) {
     } finally {
       S.busy = false;
     }
-    next();
+    if (first) next();
+    else ctx.render();
   }
 
   /** 1つ前の問題へ。答えた問題は答え・解説を見るだけ（答え合わせ済みなので選び直せない） */

@@ -49,7 +49,9 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
  */
 export function cleanAttempt(a) {
   if (!(isObj(a) && typeof a.qid === 'string' && a.qid && Number.isFinite(a.ts) && (a.result === 'ok' || a.result === 'ng') && (a.mode == null || MODES.has(a.mode)))) return null;
-  const { id, ...rest } = a;
+  const { id, confAt, ...rest } = a;
+  // confAt＝自信を選んだ時刻（設計書 24。同期で新しい方を採る）。数でなければ落とす
+  if (Number.isFinite(confAt) && confAt > 0) rest.confAt = confAt;
   return rest;
 }
 

@@ -129,9 +129,14 @@ export function createMockView(ctx) {
       ${s.runs.length ? historyHtml(s.runs) : ''}`;
   }
 
-  function historyHtml(runs) {
+  /** 結果の履歴は最新3回だけ出す（古い回はデータに残る。分析タブの「模試ごとの結果」で見られる＝設計書 24） */
+  const HISTORY_SHOWN = 3;
+
+  function historyHtml(allRuns) {
+    const runs = allRuns.slice(0, HISTORY_SHOWN); // runs は新しい順
     return `
-      <h2 class="section-title">結果の履歴</h2>
+      <h2 class="section-title">結果の履歴（最新${HISTORY_SHOWN}回）</h2>
+      ${allRuns.length > HISTORY_SHOWN ? `<p class="hint">古い回は分析タブの「模試ごとの結果」で見られます。</p>` : ''}
       <div class="card list-card">${runs
         .map(
           (r) => `

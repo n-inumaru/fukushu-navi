@@ -334,6 +334,10 @@ code {
   line-height: 1.65;
 }
 
+.section-title + .hint {
+  margin: 0 0 8px;
+}
+
 .warn {
   display: flex;
   align-items: flex-start;
@@ -700,7 +704,7 @@ body.in-quiz .tabbar {
 
 body.in-quiz .view {
   padding-top: 0;
-  padding-bottom: calc(env(safe-area-inset-bottom) + 150px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 190px);
 }
 
 .quiz-bar {
@@ -1054,6 +1058,23 @@ body.in-quiz .view {
   font-size: 14px;
   font-weight: 700;
   text-align: center;
+}
+
+/* 前へで戻った正解の問題：自信の切り替え（今の自信が選ばれた状態の2つのボタン。設計書 24） */
+.conf-switch {
+  display: flex;
+  flex-basis: 100%;
+  gap: 8px;
+}
+
+.quiz-actions .conf-switch .btn {
+  min-height: 48px;
+}
+
+.conf-switch .btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
 }
 
 /* ---- 練習の結果 ---- */

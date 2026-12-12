@@ -5,6 +5,7 @@
 //   → ⑥自分のファイルを、いまの端末の記録の全部で上書き（buildSyncFile）。①②⑥の通信はフェーズC（js/drive.js）
 // 決まり：
 // - 解いた記録（attempts）は和集合。同じ記録かどうかは qid + ts（CSV の取り込みと同じ）。すでにある記録が勝つ
+//   ただし自信（conf）は、両方にあって違うとき confAt（自信を選んだ時刻。ないものは 0）の新しい方を採る（設計書 24。変わった問題は srs も作り直す）
 // - 回（runs）は runId で和集合。すでにある回が勝つ
 // - srs は送らない。記録が増えた／減った問題だけ、合体したあとの全部の記録から replay で作り直す
 // - 設定（1日の目標・区切り）は項目ごとに、更新時刻の新しい方が勝つ（同じ時刻なら大きい値。どの端末でも同じ結果にするため）
@@ -260,6 +261,23 @@ export function parseSyncFile(text) {
 
 // ---------------------------------------------------------------- 合体
 
+/** 自信（設計書 24）。正解の記録だけが持つ。sure／unsure 以外は「なし」。confAt＝選んだ時刻（ないものは 0） */
+const confValue = (a) => (a.conf === 'sure' || a.conf === 'unsure' ? a.conf : null);
+
+/**
+ * 同じ記録（qid＋ts）の自信が両方で違うとき、どちらを採るか。confAt の大きい方（ないものは 0）。
+ * 同じ時刻で自信が違えば、文字の大きい方（どの端末でも、どの順でも同じ結果にするため）。両方 0 なら、いまある方（from）のまま
+ * @returns {boolean} cand を採るなら true
+ */
+function betterConf(cand, from) {
+  const c = confValue(cand);
+  if (!c || cand.result !== 'ok' || from.result !== 'ok') return false; // 自信のない記録・誤答では上書きしない
+  const at = time(cand.confAt);
+  const cur = time(from.confAt);
+  if (at !== cur) return at > cur;
+  return at > 0 && c !== confValue(from) && (confValue(from) == null || c > confValue(from));
+}
+
 /**
  * 合体の計画（保存はしない。純粋）。ほかの端末のファイルを並べる順によらず、同じ結果になる
  * @param {object} p
@@ -268,10 +286,10 @@ export function parseSyncFile(text) {
  *   この端末の記録（attempts は IndexedDB の連番 id つき）、同期する設定、この端末が持っている墓標
  * @param {object[]} p.remotes parseSyncFile の file（ほかの端末のもの）
  * @returns {{
- *   attempts: { add: object[], removeIds: number[] }, runs: { add: object[], removeIds: string[] },
+ *   attempts: { add: object[], update: object[]（自信が変わる記録。連番 id つき）, removeIds: number[] }, runs: { add: object[], removeIds: string[] },
  *   srs: { put: object[], remove: string[] }, settings: object, settingsChanged: boolean,
  *   tombstones: object[], changed: boolean,
- *   summary: { files: number, addedAttempts: number, addedRuns: number, removedAttempts: number, removedRuns: number, deadSkipped: number, srs: number }
+ *   summary: { files: number, addedAttempts: number, updatedAttempts: number, addedRuns: number, removedAttempts: number, removedRuns: number, deadSkipped: number, srs: number }
  * }}
  */
 export function planSync({ selfId, local, remotes }) {
@@ -287,7 +305,8 @@ export function planSync({ selfId, local, remotes }) {
   const removedIds = new Set(removeAttempts.map((a) => a.id));
 
   // ほかの端末から足すもの（この端末にない qid + ts・runId だけ）
-  const have = new Set(local.attempts.map(key));
+  const have = new Map(local.attempts.map((a) => [key(a), a]));
+  const confBest = new Map(); // 両方にある記録のうち、自信を取り替えるもの：キー → { conf, confAt }（いちばん新しい自信）
   const haveRuns = new Set(local.runs.map((r) => r.runId));
   const addAttempts = new Map();
   const addRuns = new Map();
@@ -295,7 +314,15 @@ export function planSync({ selfId, local, remotes }) {
   for (const f of others) {
     for (const a of f.attempts) {
       const k = key(a);
-      if (have.has(k) || addAttempts.has(k)) continue;
+      if (have.has(k)) {
+        // この端末にもある記録：自信は confAt の新しい方（ほかの項目は、この端末のものが勝つ）
+        if (!judge.dead(a) && betterConf(a, confBest.get(k) ?? have.get(k))) confBest.set(k, a);
+        continue;
+      }
+      if (addAttempts.has(k)) {
+        if (betterConf(a, addAttempts.get(k))) addAttempts.set(k, { ...addAttempts.get(k), conf: a.conf, confAt: a.confAt });
+        continue;
+      }
       if (judge.dead(a)) {
         deadSkipped += 1;
         continue;
@@ -309,10 +336,17 @@ export function planSync({ selfId, local, remotes }) {
   }
   const add = [...addAttempts.values()].sort((a, b) => a.ts - b.ts || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0));
 
-  // 記録が増えた／減った問題の srs を、合体したあとの全部の記録から作り直す
-  const touched = new Set([...add, ...removeAttempts].map((a) => a.qid));
+  // 自信が変わるこの端末の記録（墓標で消えるものは除く）
+  const updated = new Map(); // 連番 id → 自信を入れ替えた記録
+  for (const a of local.attempts) {
+    const best = confBest.get(key(a));
+    if (best && !removedIds.has(a.id)) updated.set(a.id, { ...a, conf: best.conf, confAt: best.confAt });
+  }
+
+  // 記録が増えた／減った／自信が変わった問題の srs を、合体したあとの全部の記録から作り直す
+  const touched = new Set([...add, ...removeAttempts, ...updated.values()].map((a) => a.qid));
   const byQid = new Map([...touched].map((q) => [q, []]));
-  for (const a of local.attempts) if (byQid.has(a.qid) && !removedIds.has(a.id)) byQid.get(a.qid).push(a);
+  for (const a of local.attempts) if (byQid.has(a.qid) && !removedIds.has(a.id)) byQid.get(a.qid).push(updated.get(a.id) ?? a);
   for (const a of add) byQid.get(a.qid).push(a);
   const put = [];
   const remove = [];
@@ -327,16 +361,17 @@ export function planSync({ selfId, local, remotes }) {
   const tombChanged = JSON.stringify(mergeTombstones(local.tombstones)) !== JSON.stringify(tombstones);
   const runsAdd = [...addRuns.values()].sort((a, b) => (a.runId < b.runId ? -1 : 1));
   return {
-    attempts: { add, removeIds: [...removedIds] },
+    attempts: { add, update: [...updated.values()], removeIds: [...removedIds] },
     runs: { add: runsAdd, removeIds: removeRuns.map((r) => r.runId) },
     srs: { put, remove },
     settings,
     settingsChanged,
     tombstones,
-    changed: add.length > 0 || removeAttempts.length > 0 || runsAdd.length > 0 || removeRuns.length > 0 || settingsChanged || tombChanged,
+    changed: add.length > 0 || updated.size > 0 || removeAttempts.length > 0 || runsAdd.length > 0 || removeRuns.length > 0 || settingsChanged || tombChanged,
     summary: {
       files: others.length,
       addedAttempts: add.length,
+      updatedAttempts: updated.size,
       addedRuns: runsAdd.length,
       removedAttempts: removeAttempts.length,
       removedRuns: removeRuns.length,
@@ -353,11 +388,12 @@ export function planSync({ selfId, local, remotes }) {
  */
 export async function applySyncPlan(db, plan) {
   const { attempts, runs, srs } = plan;
-  if (!attempts.add.length && !attempts.removeIds.length && !runs.add.length && !runs.removeIds.length && !srs.put.length && !srs.remove.length) return;
+  if (!attempts.add.length && !attempts.update?.length && !attempts.removeIds.length && !runs.add.length && !runs.removeIds.length && !srs.put.length && !srs.remove.length) return;
   await db.write(['attempts', 'runs', 'srs'], (tx) => {
     for (const id of attempts.removeIds) tx.delete('attempts', id);
     for (const r of runs.removeIds) tx.delete('runs', r);
     for (const a of attempts.add) tx.put('attempts', a);
+    for (const a of attempts.update ?? []) tx.put('attempts', a);
     for (const r of runs.add) tx.put('runs', r);
     for (const q of srs.remove) tx.delete('srs', q);
     for (const s of srs.put) tx.put('srs', s);

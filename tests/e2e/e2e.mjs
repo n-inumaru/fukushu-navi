@@ -304,14 +304,39 @@ ok((await page.locator('[data-action="prev"]').count()) === 1, 'Q3：「前へ�
 await prev();
 ok((await counter()) === '2 / 10', '前へ → 2 / 10');
 ok((await text('.verdict')).includes('不正解'), '戻ると正誤と解説が残っている');
+ok((await page.locator('[data-action="conf"]').count()) === 0, '誤答の問題に戻っても、自信のボタンは出ない（誤答は誤答のまま）');
 await page.click('.choices [data-ch="0"]', { force: true });
 ok((await page.locator('.choice.is-wrong').count()) === 1 && (await text('.verdict')).includes('不正解'), '答えた問題は選び直せない');
 ok((await idb('attempts')).length === 2, '戻っても記録は増えない');
 await prev();
 ok((await counter()) === '1 / 10', '前へ → 1 / 10');
-ok((await page.locator('[data-action="conf"]').count()) === 0, '自信を選んだ問題では、自信をもう一度聞かない');
+ok(!(await text('.quiz-prompt')).includes('自信はありましたか'), '自信を選んだ問題では、「自信はありましたか？」をもう一度聞かない');
 ok((await text('.quiz-prompt')).includes('自信あり'), '選んだ自信を表示');
 ok((await page.locator('[data-action="prev"]').count()) === 0, '1問目に「前へ」はない');
+// 24 フェーズ1：前へで戻った正解の問題は、自信を切り替えられる（その場に留まる）
+step('自信の切り替え（前へで戻った正解の問題。設計書 24）');
+ok((await page.locator('[data-action="conf"]').count()) === 2, '戻った正解の問題に「あやふや」「自信あり」の2つのボタン');
+const pressed = () => page.$$eval('[data-action="conf"]', (els) => els.filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.v).join());
+ok((await pressed()) === 'sure', '今の自信（自信あり）が選ばれた状態');
+await auditOk('出題（前へで戻った正解の問題）');
+await shot('quiz-conf-switch', false);
+const attBefore = (await idb('attempts')).find((a) => a.qid === 'sample:1-001');
+ok(attBefore.conf === 'sure' && Number.isFinite(attBefore.confAt) && attBefore.confAt > 0, '初めて選んだときも confAt（選んだ時刻）が入っている');
+await page.click('[data-action="conf"][data-v="unsure"]');
+await page.waitForFunction(() => document.querySelector('[data-action="conf"][data-v="unsure"]')?.getAttribute('aria-pressed') === 'true');
+ok((await counter()) === '1 / 10', 'あやふやに切り替えても、その場に留まる');
+ok((await pressed()) === 'unsure', 'ボタンの状態が あやふや に変わる');
+ok((await text('.quiz-prompt')).includes('あやふや'), '「自信：あやふや」の表示');
+let att1b = await idb('attempts');
+const row1 = att1b.find((a) => a.qid === 'sample:1-001');
+ok(att1b.length === 2 && row1.conf === 'unsure' && row1.confAt > attBefore.confAt && row1.id === attBefore.id, '記録の conf と confAt が変わる（記録は増えない・同じ記録）');
+ok((await srsOf('sample:1-001')).due === '2026-12-04', 'あやふや → 次は明日（12/4）');
+await page.click('[data-action="conf"][data-v="unsure"]'); // 同じものを押しても何もしない
+ok((await idb('attempts')).find((a) => a.qid === 'sample:1-001').confAt === row1.confAt, '同じ自信を押しても何も変わらない');
+await page.click('[data-action="conf"][data-v="sure"]');
+await page.waitForFunction(() => document.querySelector('[data-action="conf"][data-v="sure"]')?.getAttribute('aria-pressed') === 'true');
+ok((await counter()) === '1 / 10' && (await srsOf('sample:1-001')).due === '2026-12-06', '自信あり に戻す → 3日後（12/6）に戻る');
+ok((await idb('attempts')).find((a) => a.qid === 'sample:1-001').confAt > row1.confAt, '切り替えるたびに confAt は新しくなる');
 await next();
 await next();
 ok((await counter()) === '3 / 10', '次へ → 次へで元の問題に戻る');
@@ -687,6 +712,25 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   ok(due2.slice().sort().join() === [w1, u1].sort().join(), `期限が来た問題（${due2.join(' ')}）が先に出た`);
   ok((await srsT(w1)).due === '2026-12-07', 'きのう間違えた問題：自信あり → 3日後（12/7）');
   ok((await srsT(u1)).due === '2026-12-11', 'きのう「あやふや」の問題：自信あり → 7日後（12/11）');
+  // 24 フェーズ1：今日の復習でも、前へで戻った正解の問題の自信を切り替えられる
+  {
+    const dueSure = (await srsT(due2[1])).due;
+    const cBefore = await tCount();
+    await tp.click('[data-action="prev"]');
+    await waitNext(cBefore);
+    ok((await tp.locator('[data-action="conf"]').count()) === 2 && (await tp.getAttribute('[data-action="conf"][data-v="sure"]', 'aria-pressed')) === 'true', '今日の復習：前へで戻ると、自信の切り替えボタン（自信あり が選ばれている）');
+    const c0 = await tCount();
+    await tp.click('[data-action="conf"][data-v="unsure"]');
+    await tp.waitForFunction(() => document.querySelector('[data-action="conf"][data-v="unsure"]')?.getAttribute('aria-pressed') === 'true');
+    const rowR = (await idb('attempts', tp)).filter((a) => a.qid === due2[1] && a.mode === 'review').pop();
+    ok((await tCount()) === c0 && rowR.conf === 'unsure' && rowR.confAt > 0, '今日の復習：あやふやに切り替え（留まる・記録の conf が変わる）');
+    ok((await srsT(due2[1])).due < dueSure, `今日の復習：srs が早く出る日に変わる（${dueSure} → ${(await srsT(due2[1])).due}）`);
+    await tp.click('[data-action="conf"][data-v="sure"]');
+    await tp.waitForFunction(() => document.querySelector('[data-action="conf"][data-v="sure"]')?.getAttribute('aria-pressed') === 'true');
+    ok((await srsT(due2[1])).due === dueSure, '今日の復習：自信ありに戻すと、元の日に戻る');
+    await tp.click('[data-action="next"]');
+    await waitNext(c0);
+  }
   await tp.click('[data-action="quiz-exit"]');
   await tp.waitForSelector('.today-goal');
   ok((await flat('.today-count')) === '2／5問', 'やめても、解いた2問は達成に入る');
@@ -996,6 +1040,30 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await mp.waitForSelector('[data-action="mock-result"]');
   ok((await mp.locator('[data-action="mock-result"]').count()) === 2, '結果の履歴は2回（新しい順）');
   ok((await t('[data-action="mock-result"]')).includes('時間切れ'), '新しい回に「時間切れ」');
+
+  step('模試の結果の履歴は最新3回だけ（設計書 24）：4回採点すると、履歴は3件・古い回の一言が出る。分析タブには4回');
+  ok((await t('.section-title')).includes('結果の履歴（最新3回）') && (await mp.locator('.hint', { hasText: '古い回は分析タブ' }).count()) === 0, '2回のときは「古い回は…」の一言は出ない');
+  for (let i = 0; i < 2; i += 1) {
+    await mp.click('[data-action="mock-start"]');
+    await mp.waitForSelector('.mock-exam');
+    await mp.clock.fastForward('10:05');
+    await mp.waitForSelector('.mock-result');
+    await mp.click('.quiz-bar [data-action="mock-exit"]');
+    await mp.waitForSelector('[data-action="mock-result"]');
+  }
+  ok((await idb('runs', mp)).filter((r) => r.mode === 'mock' && r.setName === 'サンプル1').length === 4, 'サンプル1を4回採点した（データは4回分）');
+  ok((await mp.locator('[data-action="mock-result"]').count()) === 3, '結果の履歴は最新3件だけ');
+  ok((await mp.locator('.hint', { hasText: '古い回は分析タブの「模試ごとの結果」で見られます' }).count()) === 1, '見出しの下に「古い回は分析タブの…」の一言');
+  ok((await mp.locator('.row-btn[data-action="mock-result"]').first().innerText()).includes('時間切れ'), '新しい順（いちばん新しい回が先頭）');
+  await noSideScroll('模試のセット（履歴3件）', mp);
+  await shot('mock-history-3', true, mp);
+  await mp.click('[data-action="back"]');
+  await mp.waitForSelector('.row-btn[data-action="open-set"]');
+  ok((await t('.row-btn[data-set="サンプル1"]')).includes('前回'), '一覧の「前回」は変わらない');
+  await mp.click('[data-tab="stats"]');
+  await mp.waitForSelector('#mock-card');
+  ok((await mp.locator('#mock-card .row-btn').count()) === 4, '分析タブの「模試ごとの結果」には4回とも出る');
+  await openSet('sample', 'サンプル1'); // 次の段は、セットの画面から始まる
 
   step('時間制限のないパック：経過時間。スマホの「戻る」で中断 → 開き直して記述の答えが残る');
   await mp.click('[data-action="back"]');
@@ -1476,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.11.0', `${label}：形式 study-navi-result・版1・アプリ 0.11.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.12.0', `${label}：形式 study-navi-result・版1・アプリ 0.12.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);

@@ -4,7 +4,7 @@
 // - 範囲（scope）：{ kind: 'all' } 全部 ／ { kind: 'set', name } 模試セット ／ { kind: 'area', id } 分野（大分類の頭）
 // - 1問解くたびに、attempts に1件と、srs の次の状態（srs.js の answer）を作る
 import { studyDay, DEFAULT_DAY_START_HOUR } from './dates.js';
-import { answer as nextState } from './srs.js';
+import { answer as nextState, replay } from './srs.js';
 import { areaOf, latestByQid } from './stats.js';
 import { isCorrect } from './grade.js';
 
@@ -96,6 +96,26 @@ export function recordAnswer({ q, answer, conf = null, prev = null, now, ms = nu
     attempt: { qid: q.qid, ts: now, mode, result, conf: c, answer: Array.isArray(answer) ? [...answer] : String(answer ?? ''), ms: time, runId },
     state: { qid: q.qid, ...next },
   };
+}
+
+/**
+ * 解いた記録の自信を選ぶ・選び直す（設計書 24）。記録の conf と confAt（選んだ時刻）を直し、
+ * 間隔反復の状態は、その問題の全部の記録から作り直す（あとに別の記録があっても正しくなる）。保存はしない
+ * @param {{ attempts: object[], match: (a: object) => boolean, conf: 'sure'|'unsure', now: number, dayStartHour?: number }} p
+ *   attempts＝その問題（qid）の記録の全部。match＝直す1件を選ぶ。誤答・見つからない・同じ自信のときは null
+ * @returns {{ attempt: object, state: object }|null} attempt は直した記録（連番 id はそのまま）、state は srs ストアに書く形
+ */
+export function changeConf({ attempts, match, conf, now, dayStartHour = DEFAULT_DAY_START_HOUR }) {
+  if (conf !== 'sure' && conf !== 'unsure') return null;
+  const mine = attempts.find(match);
+  if (!mine || mine.result !== 'ok' || mine.conf === conf) return null;
+  const prevAt = Number.isFinite(mine.confAt) ? mine.confAt : 0;
+  const attempt = { ...mine, conf, confAt: Math.max(now, prevAt + 1) }; // 同期の比べ方（confAt の新しい方）で、必ず前より新しくなるように
+  const state = replay(
+    attempts.map((a) => (a === mine ? attempt : a)),
+    dayStartHour,
+  );
+  return { attempt, state: { qid: mine.qid, ...state } };
 }
 
 /**
