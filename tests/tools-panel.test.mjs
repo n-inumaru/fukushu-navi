@@ -1,7 +1,7 @@
 // 出題画面の道具のパネルの計算のテスト（設計書 27）。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CALC_INIT, CALC_MIN, clampHeight, KEEP_ABOVE, parseTools } from '../js/tools-panel.js';
+import { CALC_INIT, CALC_MIN, clampHeight, initialHeight, KEEP_ABOVE, MEMO_MIN, parseTools } from '../js/tools-panel.js';
 
 test('高さ：最小〜最大（画面 − キーボード − 下のボタン − 上のバー − 120px）に収める', () => {
   const lim = { min: CALC_MIN, viewH: 900, kb: 0, actionsH: 72, barH: 56 };
@@ -23,4 +23,18 @@ test('端末ごとの設定：calcH・memoH・memoTab だけ読む。壊れて�
   assert.deepEqual(parseTools('[1]'), {});
   assert.deepEqual(parseTools('こわれた'), {});
   assert.deepEqual(parseTools(null), {});
+});
+
+test('初めの高さ：電卓は 290px・メモは画面の 40%。覚えた値があればそれ（道具ごと）', () => {
+  assert.equal(initialHeight('calc', {}, 900), CALC_INIT);
+  assert.equal(initialHeight('memo', {}, 900), 360);
+  assert.equal(initialHeight('memo', { calcH: 300 }, 800), 320, '電卓の高さはメモに使わない');
+  assert.equal(initialHeight('memo', { memoH: 200 }, 800), 200);
+  assert.equal(initialHeight('calc', { memoH: 200, calcH: 310 }, 800), 310);
+});
+
+test('メモの高さ：最小は 140px（電卓より低くできる）', () => {
+  const lim = { min: MEMO_MIN, viewH: 900, kb: 0, actionsH: 72, barH: 56 };
+  assert.equal(clampHeight(100, lim), MEMO_MIN);
+  assert.equal(clampHeight(200, lim), 200);
 });

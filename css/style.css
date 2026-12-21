@@ -1101,9 +1101,9 @@ body.in-quiz .view {
   }
 }
 
-/* ---- 出題画面の道具のパネル：電卓（js/tools-panel.js・js/calc.js。設計書 27） ---- */
+/* ---- 出題画面の道具のパネル：電卓とメモ（js/tools-panel.js・js/calc.js・js/memo.js。設計書 27） ---- */
 
-/* 上のバーのボタン（電卓）。押している間は色をつける */
+/* 上のバーのボタン（電卓・メモ）。押している間は色をつける */
 .quiz-tools {
   display: flex;
   flex: none;
@@ -1330,6 +1330,158 @@ body.in-quiz.tools-open .view {
   .ck:hover {
     filter: brightness(0.97);
   }
+}
+
+/* ---- メモ（設計書 27 フェーズ2）：見出しの段にタブ「手書き」「文字」と手書きの道具、下に canvas か textarea ---- */
+
+/* 見出しの段は少し高く（タブ・道具のボタンを押しやすく）。見出しの文字は読み上げだけ（タブが見出しの代わり） */
+.tools-panel[data-kind="memo"] .tools-head {
+  height: 38px;
+  gap: 4px;
+  padding-left: 0;
+}
+
+.tools-panel[data-kind="memo"] .tools-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* タブ：選んでいる方は青い文字と下線。押せる大きさは 44px（段の高さは 38px のまま） */
+.memo-tabs {
+  display: flex;
+  flex: none;
+}
+
+.memo-tab {
+  position: relative;
+  min-width: 56px;
+  height: 44px;
+  margin: -3px 0;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.memo-tab[aria-selected="true"] {
+  color: var(--accent-ink);
+}
+
+.memo-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  bottom: 7px;
+  left: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* 手書きの道具（ペン・消しゴム・元に戻す・全消去）。右に寄せる */
+.memo-tools {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+/* 文字のタブでは出さない（場所は残す＝× の位置がずれない） */
+.memo-tools.is-off {
+  visibility: hidden;
+}
+
+.memo-tool {
+  margin: -3px 0;
+  cursor: pointer;
+}
+
+.memo-tool .icon {
+  width: 21px;
+  height: 21px;
+}
+
+.memo-tool[aria-pressed="true"] {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.memo-tool[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tools-panel[data-kind="memo"] .tools-close {
+  margin: -3px -6px -3px 0;
+}
+
+.memo {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 4px;
+}
+
+/* 手書き：描いている間は画面をスクロールさせない（touch-action: none）。線の色は文字の色（color を canvas から読む） */
+.memo-draw {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--page);
+}
+
+.memo-draw[hidden],
+.memo-text[hidden] {
+  display: none;
+}
+
+.memo-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  color: var(--ink);
+  cursor: crosshair;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.memo-canvas.is-eraser {
+  cursor: cell;
+}
+
+/* 文字：パネルいっぱいの textarea（スマホでズームしないよう 16px） */
+.memo-text {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.memo-text:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 /* ---- 練習の結果 ---- */

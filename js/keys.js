@@ -7,6 +7,8 @@
 //   記述の入力欄にいるとき：文字の入力に使うので、キーは全部効かない。Ctrl+Enter（答え合わせ）と Esc（入力欄を閉じる）だけ
 //   スマホ（pointer: coarse）の入力欄：Enter でキーボードを閉じる（今までどおり）
 //   電卓が開いているとき（設計書 27）：数字・演算子・BS・＝・テンキーの Enter は電卓へ、Esc で閉じる（calcKey。先に呼ぶ）
+//   メモが開いているとき（設計書 27 フェーズ2）：文字のメモに入力中は、キーは全部文字の入力に使う（Esc だけ入力欄を閉じる）。
+//     入力欄にいなければ Esc で閉じる（memoKey。calcKey と同じく先に呼ぶ）
 import { LETTERS } from './grade.js';
 
 /** キー名 → 表示（ボタンの横に出す名前）。画面側の部品と、テストで同じものを見る */
@@ -100,6 +102,24 @@ export function calcKey(e, s) {
   if (k === 'Backspace') return 'BS';
   if (k === 'Escape') return 'close';
   return null;
+}
+
+/**
+ * メモが開いているとき（設計書 27 フェーズ2。quizKey・mockKey より先に呼ぶ）
+ * @param {object} e quizKey と同じ
+ * @param {{ open: boolean, inInput: boolean, inMemoText: boolean }} s open＝メモが開いている／inInput＝入力欄にいる／
+ *   inMemoText＝文字のメモ（textarea）に入力中
+ * @returns {'type'|'blur'|'close'|null} type＝文字の入力に使う（ほかの操作は何もしない。Enter・Ctrl+Enter・スマホの Enter も）／
+ *   blur＝文字のメモを閉じる（Esc）／close＝メモを閉じる（入力欄の外の Esc）／null＝メモは使わない
+ */
+export function memoKey(e, s) {
+  if (!s.open || !e) return null;
+  if (s.inMemoText) {
+    const plain = !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !composing(e);
+    return e.key === 'Escape' && plain ? 'blur' : 'type';
+  }
+  if (s.inInput || e.repeat || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || composing(e)) return null;
+  return e.key === 'Escape' ? 'close' : null;
 }
 
 /**

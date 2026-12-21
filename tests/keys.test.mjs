@@ -1,7 +1,7 @@
 // パソコンのキー操作の対応表のテスト（設計書 24 フェーズ3）。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calcKey, mockKey, quizKey } from '../js/keys.js';
+import { calcKey, memoKey, mockKey, quizKey } from '../js/keys.js';
 
 const ev = (key, o = {}) => ({ key, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false, isComposing: false, keyCode: 0, ...o });
 
@@ -229,4 +229,28 @@ test('電卓：長押し・Ctrl・Alt・Meta つき・変換中は効かない',
   assert.equal(calcKey(ev('1', { metaKey: true }), calcOpen), null);
   assert.equal(calcKey(ev('1', { isComposing: true }), calcOpen), null);
   assert.equal(calcKey(ev('Backspace', { keyCode: 229 }), calcOpen), null);
+});
+
+// ---- メモ（設計書 27 フェーズ2） ----
+
+const memoOpen = { open: true, inInput: false, inMemoText: false };
+const inMemo = { open: true, inInput: true, inMemoText: true };
+
+test('メモ：文字のメモに入力中は、キーは全部文字の入力に使う（Enter・Ctrl+Enter・数字・矢印も。ほかの操作をしない）', () => {
+  for (const k of ['a', '0', '1', '2', 'Enter', 'ArrowLeft', 'ArrowRight', 'Backspace', 'r', 'A']) assert.equal(memoKey(ev(k), inMemo), 'type', k);
+  assert.equal(memoKey(ev('Enter', { ctrlKey: true }), inMemo), 'type', 'Ctrl+Enter で答え合わせしない');
+  assert.equal(memoKey(ev('Enter', { isComposing: true }), inMemo), 'type', '変換の確定');
+  assert.equal(memoKey(ev('Escape', { isComposing: true }), inMemo), 'type', '変換の取り消し');
+  assert.equal(memoKey(ev('Escape'), inMemo), 'blur', 'Esc は入力欄を閉じる');
+  // 比べ：同じキーを quizKey に渡すと操作になる（memoKey を先に呼ぶので起きない）
+  assert.equal(quizKey(ev('Enter', { ctrlKey: true }), typing), 'check');
+});
+
+test('メモ：入力欄の外では Esc で閉じる。ほかのキーは今のまま（null）。閉じているときは何もしない', () => {
+  assert.equal(memoKey(ev('Escape'), memoOpen), 'close');
+  for (const k of ['0', '1', 'Enter', 'ArrowRight', 'a']) assert.equal(memoKey(ev(k), memoOpen), null, k);
+  assert.equal(memoKey(ev('Escape', { ctrlKey: true }), memoOpen), null);
+  assert.equal(memoKey(ev('Escape'), { open: true, inInput: true, inMemoText: false }), null, '記述の入力欄の Esc は今のまま');
+  assert.equal(memoKey(ev('Escape'), { open: false, inInput: false, inMemoText: false }), null);
+  assert.equal(memoKey(ev('a'), { open: false, inInput: true, inMemoText: false }), null);
 });

@@ -19,7 +19,7 @@ const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 export function createQuiz(ctx) {
   let S = null; // 出題中の回（null ＝出題していない）
   const share = createResultShare(ctx); // 結果の書き出し（設計書 23）
-  const tools = createToolsPanel(); // 電卓のパネル（設計書 27）
+  const tools = createToolsPanel(); // 電卓・メモのパネル（設計書 27）
 
   /**
    * @param {{ kind: 'practice'|'review', pack?: object, packs: Map<string,object>, questions: object[], scope?: object,
@@ -104,13 +104,13 @@ export function createQuiz(ctx) {
   function render(view) {
     view.innerHTML = S.done ? doneHtml() : questionHtml();
     if (!S.done) {
-      // 「答えに入れる」は、記述式で答え合わせの前だけ（設計書 27）
+      // 「答えに入れる」は、記述式で答え合わせの前だけ。メモは問題ごと（設計書 27）
       const { qid, q } = current();
-      tools.update({ answerable: q.k === 'w' && !S.checks.has(qid) });
+      tools.update({ answerable: q.k === 'w' && !S.checks.has(qid), qid }); // メモは問題ごと
     }
   }
 
-  /** 上のバー。withTools＝電卓のボタンを出す（解いている間だけ。結果の画面には出さない） */
+  /** 上のバー。withTools＝電卓・メモのボタンを出す（解いている間だけ。結果の画面には出さない） */
   function barHtml(right, withTools = false) {
     return `
       <header class="quiz-bar">
@@ -221,7 +221,7 @@ export function createQuiz(ctx) {
 
   async function onAction(btn) {
     if (!S) return;
-    if (!S.done && tools.onAction(btn)) return; // 電卓（設計書 27）
+    if (!S.done && tools.onAction(btn)) return; // 電卓・メモ（設計書 27）
     if (S.busy) return;
     const a = btn.dataset.action;
     if (a === 'quiz-exit' || a === 'to-list') {
@@ -356,7 +356,7 @@ export function createQuiz(ctx) {
     if (!S.checks.has(current().qid)) return; // 答え合わせの前は進めない
     if (S.idx >= S.qids.length - 1) {
       S.done = true;
-      tools.end(); // 回が終わった → 電卓を閉じて、値も消す
+      tools.end(); // 回が終わった → 電卓・メモを閉じて、値・メモも消す
       ctx.runEnded?.(); // 解き終わり → 同期（オンのときだけ）
     } else S.idx += 1;
     S.shownAt = Date.now();
@@ -409,7 +409,7 @@ export function createQuiz(ctx) {
   function onKeydown(e) {
     if (!S || S.done || S.busy || document.querySelector('dialog[open]')) return;
     const inInput = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-    if (tools.onKeydown(e, inInput)) return; // 電卓が開いているとき：数字・演算子などは電卓へ（設計書 27）
+    if (tools.onKeydown(e, inInput)) return; // 電卓：数字・演算子などは電卓へ／文字のメモ：キーは全部文字の入力（設計書 27）
     const { qid, q } = current();
     const chk = S.checks.get(qid) || null;
     const act = quizKey(e, {

@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.17.0', `${label}：形式 study-navi-result・版1・アプリ 0.17.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.18.0', `${label}：形式 study-navi-result・版1・アプリ 0.18.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -2518,7 +2518,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
       return { gap: Math.round(Math.abs(p.bottom - a.top)), free: btn.contains(hit) };
     }, sel);
 
-  step('電卓：上のバーのボタンで開く。下のボタンの上に乗り、答え合わせは押せる。メモのボタンはまだ出さない（フェーズ2）');
+  step('電卓：上のバーのボタンで開く。下のボタンの上に乗り、答え合わせは押せる');
   await cp.goto(BASE);
   await cp.waitForSelector('#app:not([hidden]) .view .empty');
   await cp.click('[data-tab="settings"]');
@@ -2529,7 +2529,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await cp.click('[data-action="start"][data-scope="all"]');
   await cp.waitForSelector('.quiz');
   ok((await cp.locator('.quiz-bar [data-action="tool-calc"]').count()) === 1 && (await pressed()) === 'false', '上のバーに電卓のボタン（押していない）');
-  ok((await cp.locator('[data-action^="tool-memo"]').count()) === 0, 'メモのボタンはまだ出さない');
+  ok((await cp.locator('.quiz-bar [data-action="tool-memo"]').count()) === 1, 'メモのボタンも出る（フェーズ2）');
   ok((await panels()) === 0, '初めはパネルなし');
   await openCalc();
   ok((await pressed()) === 'true', '開くとボタンが押された状態（aria-pressed）');
@@ -2779,6 +2779,316 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await press('Escape');
   ok((await dp.locator('#tools-panel').count()) === 0, '模試でも Esc で閉じる');
   await dc.close();
+}
+
+// ---------------------------------------------------------------
+// 出題画面のメモ（設計書 27 フェーズ2）：上のバーのボタンで開く・電卓とは同時に開かない・タブ「手書き」「文字」（端末ごとに覚える）・
+// 手書き（マウスのドラッグ・指で描いても画面がスクロールしない・消しゴム・元に戻す・全消去）・文字（入力中はほかのキーが効かない）・
+// 問題ごとに残る（次へで白紙・前へで戻る）・回が終わると消える・模試の中断と再開で白紙・スマホの幅のスクリーンショット（ダーク・ライト）
+{
+  const MEMO_PACK = {
+    format: 1,
+    id: 'memo',
+    title: 'メモ用パック（架空）',
+    version: '1',
+    exam: { title: 'テスト', areas: [['1', '計算']], topics: { '1.1': '四則' } },
+    sets: [
+      {
+        name: 'セットM',
+        qs: [
+          { id: 'memo:1', t: '1.1', k: 'w', q: '3 × 4 + 5 を計算せよ。', a: ['17'], e: '12 + 5 = 17。' },
+          { id: 'memo:2', t: '1.1', k: 's', q: '正しいのはどれか。', o: ['あ', 'い', 'う'], a: [0], fix: true, e: 'あ。' },
+          { id: 'memo:3', t: '1.1', k: 'w', q: '2 の 5 乗を答えよ。', a: ['32'], e: '2×2×2×2×2 = 32。' },
+        ],
+      },
+    ],
+  };
+  const MEMO_FILE = { name: 'memo.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(MEMO_PACK)) };
+  const mc = await browser.newContext(DEVICE);
+  const mp = await mc.newPage();
+  await mp.clock.setFixedTime(NOW);
+  watch(mp, '(memo)');
+  const panel = '#tools-panel';
+  const kindOf = () => mp.evaluate(() => document.getElementById('tools-panel')?.dataset.kind ?? null);
+  const pressedM = (k) => mp.getAttribute(`.quiz-bar [data-action="tool-${k}"]`, 'aria-pressed');
+  const strokes = async () => Number(await mp.getAttribute(`${panel} .memo-canvas`, 'data-strokes'));
+  const tabSel = (t) => mp.getAttribute(`${panel} .memo-tab[data-tab="${t}"]`, 'aria-selected');
+  const disabled = async (a) => (await mp.getAttribute(`${panel} [data-action="${a}"]`, 'aria-disabled')) === 'true';
+  const memoPanelH = () => mp.evaluate(() => Math.round(document.getElementById('tools-panel')?.getBoundingClientRect().height ?? 0));
+  const store = () => mp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:tools') || '{}'));
+  const openMemo = async () => {
+    await mp.click('.quiz-bar [data-action="tool-memo"]');
+    await mp.waitForSelector(`${panel}[data-kind="memo"]`);
+  };
+  const tab = async (t) => {
+    await mp.click(`${panel} .memo-tab[data-tab="${t}"]`);
+    await mp.waitForFunction((x) => document.getElementById('tools-panel')?.dataset.tab === x, t);
+  };
+  /** canvas の上をマウスで引く（位置は canvas の幅・高さに対する割合） */
+  const drawLine = async (fx0, fy0, fx1, fy1) => {
+    const b = await mp.locator(`${panel} .memo-canvas`).boundingBox();
+    const P = (fx, fy) => [b.x + b.width * fx, b.y + b.height * fy];
+    const [x0, y0] = P(fx0, fy0);
+    const [x1, y1] = P(fx1, fy1);
+    await mp.mouse.move(x0, y0);
+    await mp.mouse.down();
+    await mp.mouse.move((x0 + x1) / 2, (y0 + y1) / 2, { steps: 6 });
+    await mp.mouse.move(x1, y1, { steps: 6 });
+    await mp.mouse.up();
+  };
+  /** canvas に描かれた色（濃く塗られた画素の数と、その色）・canvas の画素の大きさ */
+  const inkInfo = () =>
+    mp.evaluate(() => {
+      const c = document.querySelector('#tools-panel .memo-canvas');
+      // 読み取りは毎回別の canvas に写して行う（アプリの canvas を何度も読むと、Chrome が警告を出すため）
+      const copy = document.createElement('canvas');
+      copy.width = c.width;
+      copy.height = c.height;
+      const g = copy.getContext('2d', { willReadFrequently: true });
+      g.drawImage(c, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      let rgb = null;
+      for (let i = 3; i < d.length; i += 4)
+        if (d[i] > 250) {
+          n += 1;
+          rgb = [d[i - 3], d[i - 2], d[i - 1]];
+        }
+      const m = getComputedStyle(c).color.match(/\d+/g).slice(0, 3).map(Number);
+      return { n, rgb, ink: m, w: c.width, cssW: Math.round(c.getBoundingClientRect().width) };
+    });
+  const sameColor = (a, b) => !!a && a.every((v, i) => Math.abs(v - b[i]) <= 2);
+  const placedM = (sel) =>
+    mp.evaluate((s) => {
+      const p = document.getElementById('tools-panel').getBoundingClientRect();
+      const a = document.querySelector('.quiz-actions').getBoundingClientRect();
+      const btn = document.querySelector(s);
+      const r = btn.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return { gap: Math.round(Math.abs(p.bottom - a.top)), free: btn.contains(hit) };
+    }, sel);
+
+  step('メモ：上のバーのボタンで開く。初めは「手書き」・画面の 40% の高さ・下のボタンの上に乗る');
+  await mp.goto(BASE);
+  await mp.waitForSelector('#app:not([hidden]) .view .empty');
+  await mp.click('[data-tab="settings"]');
+  await mp.setInputFiles('#pack-file', MEMO_FILE);
+  await answer(true, mp);
+  await mp.click('[data-tab="questions"]');
+  await mp.click('.pack-card[data-id="memo"]');
+  await mp.click('[data-action="start"][data-scope="all"]');
+  await mp.waitForSelector('.quiz');
+  ok((await mp.locator('.quiz-bar [data-action="tool-memo"]').count()) === 1 && (await pressedM('memo')) === 'false', '上のバーにメモのボタン（電卓の右）');
+  await openMemo();
+  ok((await pressedM('memo')) === 'true' && (await pressedM('calc')) === 'false', '開くとメモのボタンが押された状態');
+  ok((await tabSel('draw')) === 'true' && (await tabSel('text')) === 'false', '初めのタブは「手書き」');
+  const expectH = await mp.evaluate(() => Math.round(window.innerHeight * 0.4));
+  ok((await memoPanelH()) === expectH, `初めの高さは画面の 40%（${await memoPanelH()} = ${expectH}）`);
+  ok((await strokes()) === 0 && (await disabled('memo-undo')) && (await disabled('memo-clear')), '白紙：元に戻す・全消去は押せない');
+  ok((await mp.getAttribute(`${panel} [data-action="memo-pen"]`, 'aria-pressed')) === 'true', 'ペンが選ばれている');
+  const gm1 = await placedM('[data-action="dont-know"]');
+  ok(gm1.gap <= 1 && gm1.free, `パネルは下のボタンの段の上（すき間 ${gm1.gap}px）。わからない・答え合わせのボタンは隠れない`);
+  const ii0 = await inkInfo();
+  ok(ii0.w === ii0.cssW * 2, `canvas は画面の画素の細かさ（devicePixelRatio 2）に合わせる（${ii0.w} = ${ii0.cssW}×2）`);
+  await auditOk('メモを開いた練習（スマホ）', mp);
+  await noSideScroll('メモを開いた練習（スマホ）', mp);
+
+  step('メモ：マウスのドラッグで描く。線の色はテーマの文字の色');
+  await drawLine(0.1, 0.3, 0.6, 0.3);
+  ok((await strokes()) === 1, '1本描くと線が1本');
+  await drawLine(0.1, 0.7, 0.6, 0.75);
+  ok((await strokes()) === 2, 'もう1本で2本');
+  ok(!(await disabled('memo-undo')) && !(await disabled('memo-clear')), '描くと元に戻す・全消去が押せる');
+  const ii1 = await inkInfo();
+  ok(ii1.n > 100 && sameColor(ii1.rgb, ii1.ink), `線が描かれている（${ii1.n} 画素）・色は文字の色（${ii1.rgb} ≒ ${ii1.ink}）`);
+  await shot('memo-phone-draw-dark', false, mp); // テーマの初期値はダーク
+  await mp.evaluate(() => (document.documentElement.dataset.theme = 'light')); // 見た目だけライトにして撮る（設定は変えない）
+  await mp.waitForTimeout(100);
+  const ii2 = await inkInfo();
+  ok(sameColor(ii2.rgb, ii2.ink) && !sameColor(ii2.rgb, ii1.rgb), `テーマを変えると描き直す（ライト：${ii2.rgb}）`);
+  await shot('memo-phone-draw-light', false, mp);
+  await mp.evaluate(() => (document.documentElement.dataset.theme = 'dark'));
+
+  step('メモ：指で描いても、描いている間は画面がスクロールしない');
+  await mp.evaluate(() => window.scrollTo(0, 40));
+  const sy0 = await mp.evaluate(() => window.scrollY);
+  const cb = await mp.locator(`${panel} .memo-canvas`).boundingBox();
+  const cdp = await mc.newCDPSession(mp);
+  const tx = cb.x + cb.width * 0.75;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: tx, y: cb.y + cb.height * 0.85 }] });
+  for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: tx, y: cb.y + cb.height * (0.85 - i * 0.08) }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await mp.waitForTimeout(150);
+  const sy1 = await mp.evaluate(() => window.scrollY);
+  ok((await strokes()) === 3, '指（タッチ）で上へなぞると線が1本ふえる');
+  ok(sy1 === sy0, `画面はスクロールしない（${sy0} → ${sy1}）`);
+  await mp.click(`${panel} [data-action="memo-undo"]`);
+  ok((await strokes()) === 2, '元に戻す：いま描いた線が消える');
+
+  step('メモ：文字のタブ（端末ごとに覚える）。入力中は、ほかのキー操作が効かない');
+  await tab('text');
+  ok((await store()).memoTab === 'text', 'localStorage study-navi:tools に memoTab: text');
+  ok(await mp.locator(`${panel} [data-action="memo-undo"]`).isHidden(), '文字のタブでは手書きの道具を出さない');
+  await mp.click(`${panel} .memo-text`);
+  await mp.keyboard.type('式 3×4=12');
+  await mp.keyboard.press('Enter');
+  await mp.keyboard.type('0');
+  await mp.keyboard.press('Control+Enter');
+  await mp.keyboard.press('ArrowLeft');
+  await mp.keyboard.press('ArrowRight');
+  await mp.keyboard.type('12+5');
+  const memoText1 = await mp.inputValue(`${panel} .memo-text`);
+  ok(memoText1 === '式 3×4=12\n012+5', `Enter は改行・数字は文字（${JSON.stringify(memoText1)}）`);
+  ok((await mp.locator('.explain').count()) === 0 && (await text('.quiz-count', mp)) === '1 / 3', 'Enter・0（わからない）・Ctrl+Enter（答え合わせ）・矢印（前へ・次へ）は効かない');
+  ok((await mp.evaluate(() => document.activeElement?.classList.contains('memo-text'))), 'スマホの Enter でもキーボードを閉じない（改行に使う）');
+  await mp.keyboard.press('Escape');
+  ok((await mp.evaluate(() => !document.activeElement?.classList.contains('memo-text'))) && (await kindOf()) === 'memo', 'Esc は文字のメモを閉じるだけ（パネルは開いたまま）');
+  ok((await mp.inputValue('#written')) === '', '記述の答えの欄には入らない');
+  await auditOk('メモの文字のタブ（スマホ）', mp);
+  await shot('memo-phone-text', false, mp);
+
+  step('メモ：問題ごとに残る。次へで白紙、前へで戻る');
+  await mp.click('[data-action="dont-know"]');
+  await mp.waitForSelector('.explain');
+  await mp.click('[data-action="next"]');
+  await mp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '2 / 3');
+  ok((await kindOf()) === 'memo' && (await tabSel('text')) === 'true', '2問目：開いたまま・タブもそのまま');
+  ok((await mp.inputValue(`${panel} .memo-text`)) === '', '2問目の文字のメモは白紙');
+  await mp.fill(`${panel} .memo-text`, '2問目のメモ');
+  await tab('draw');
+  ok((await strokes()) === 0 && (await disabled('memo-undo')), '2問目の手書きも白紙（元に戻すも空）');
+  await drawLine(0.2, 0.5, 0.8, 0.5);
+  ok((await strokes()) === 1, '2問目に1本描く');
+  await mp.click('[data-action="prev"]');
+  await mp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '1 / 3');
+  ok((await strokes()) === 2, '前へ：1問目の手書き（2本）が戻る');
+  await tab('text');
+  ok((await mp.inputValue(`${panel} .memo-text`)) === memoText1, '1問目の文字のメモも戻る');
+  await tab('draw');
+
+  step('メモ：消しゴム（さわった線を丸ごと消す）・元に戻す・全消去（も元に戻せる）');
+  await mp.click(`${panel} [data-action="memo-eraser"]`);
+  ok((await mp.getAttribute(`${panel} [data-action="memo-eraser"]`, 'aria-pressed')) === 'true', '消しゴムを選ぶ');
+  await drawLine(0.35, 0.15, 0.35, 0.45); // 1本目（高さ 30% の横線）だけを縦に横切る
+  ok((await strokes()) === 1, '消しゴムで横切った線が丸ごと消える（1本残る）');
+  await drawLine(0.9, 0.1, 0.9, 0.9); // どの線にもさわらない
+  ok((await strokes()) === 1, 'さわらなければ消えない');
+  await mp.click(`${panel} [data-action="memo-undo"]`);
+  ok((await strokes()) === 2, '元に戻す：消した線が戻る');
+  await mp.click(`${panel} [data-action="memo-pen"]`);
+  await mp.click(`${panel} [data-action="memo-clear"]`);
+  ok((await strokes()) === 0 && (await disabled('memo-clear')), '全消去：線が0本・全消去は押せなくなる');
+  await mp.click(`${panel} [data-action="memo-undo"]`);
+  ok((await strokes()) === 2, '全消去も元に戻せる（2本戻る）');
+  await drawLine(0.2, 0.9, 0.5, 0.9);
+  ok((await strokes()) === 3, 'ペンに戻して描ける');
+  await mp.click(`${panel} [data-action="memo-undo"]`);
+  ok((await strokes()) === 2, '描いたのも1つずつ元に戻せる');
+
+  step('メモ：電卓とは同時に開かない。閉じてもメモは残る');
+  await mp.click('.quiz-bar [data-action="tool-calc"]');
+  await mp.waitForSelector(`${panel}[data-kind="calc"]`);
+  ok((await mp.locator(panel).count()) === 1 && (await pressedM('memo')) === 'false' && (await pressedM('calc')) === 'true', '電卓を開くとメモは閉じる（パネルは1つ）');
+  await openMemo();
+  ok((await mp.locator(panel).count()) === 1 && (await pressedM('calc')) === 'false', 'メモを開くと電卓は閉じる');
+  ok((await strokes()) === 2, '閉じて開き直しても、回のあいだはメモが残る');
+
+  step('メモ：つまみで高さを変える（メモの高さとして覚える）。最小 140px');
+  const gripDrag = async (dy) => {
+    const b = await mp.locator(`${panel} .tools-grip`).boundingBox();
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await mp.mouse.move(x, y);
+    await mp.mouse.down();
+    await mp.mouse.move(x, y + dy / 2, { steps: 4 });
+    await mp.mouse.move(x, y + dy, { steps: 4 });
+    await mp.mouse.up();
+  };
+  const mh0 = await memoPanelH();
+  await gripDrag(-60);
+  const mh1 = await memoPanelH();
+  ok(Math.abs(mh1 - (mh0 + 60)) <= 2 && (await store()).memoH === mh1, `上へ引くと高くなり、memoH に覚える（${mh0} → ${mh1}）`);
+  ok((await strokes()) === 2 && (await inkInfo()).n > 100, '高さを変えても線は消えない（縮めずに描き直す）');
+  await gripDrag(1000);
+  ok((await memoPanelH()) === 140, `最小は 140px（${await memoPanelH()}）`);
+  ok((await store()).calcH === undefined || (await store()).calcH !== 140, '電卓の高さは変わらない');
+  await gripDrag(-150);
+
+  step('メモ：回が終わる（結果の画面）と閉じて消える。次の回は白紙');
+  await mp.click('[data-action="next"]');
+  await mp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '2 / 3');
+  ok((await strokes()) === 1, '2問目のメモ（1本）');
+  await mp.click('.choices [data-ch="0"]');
+  await mp.click('[data-action="check"]');
+  await mp.waitForSelector('.explain.is-ok');
+  await mp.click('[data-action="conf"][data-v="sure"]');
+  await mp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '3 / 3');
+  await mp.click('[data-action="dont-know"]');
+  await mp.waitForSelector('.explain');
+  await mp.click('[data-action="next"]');
+  await mp.waitForSelector('.result-card');
+  ok((await mp.locator(panel).count()) === 0 && (await mp.locator('[data-action="tool-memo"]').count()) === 0, '結果の画面：パネルもメモのボタンもない');
+  await mp.click('[data-action="to-list"]');
+  await mp.waitForSelector('[data-action="start"][data-scope="all"]');
+  await mp.click('[data-action="start"][data-scope="all"]');
+  await mp.waitForSelector('.quiz');
+  await openMemo();
+  ok((await tabSel('draw')) === 'true' && (await strokes()) === 0, '新しい回：手書きは白紙（タブは最後に選んだ「手書き」）');
+  await tab('text');
+  ok((await mp.inputValue(`${panel} .memo-text`)) === '', '新しい回：文字のメモも白紙');
+  await tab('draw');
+  await mp.click('[data-action="quiz-exit"]');
+  await mp.waitForSelector('[data-action="start"][data-scope="all"]');
+  ok((await mp.locator(panel).count()) === 0, 'やめるとパネルも閉じる');
+
+  step('メモ：模試でも問題ごと。中断 → 再開したら白紙');
+  await mp.click('[data-tab="mock"]');
+  await mp.click('.row-btn[data-action="open-set"][data-pack="memo"][data-set="セットM"]');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  ok((await mp.locator('.quiz-bar [data-action="tool-memo"]').count()) === 1, '模試の上のバーにメモのボタン');
+  await openMemo();
+  const gmm = await placedM('[data-action="mock-next"]');
+  ok(gmm.gap <= 1 && gmm.free, `模試：パネルは下のボタンの上・次へが押せる（すき間 ${gmm.gap}px）`);
+  await drawLine(0.1, 0.4, 0.7, 0.4);
+  await tab('text');
+  await mp.fill(`${panel} .memo-text`, '模試のメモ');
+  await tab('draw');
+  await auditOk('メモを開いた模試（スマホ）', mp);
+  await shot('memo-phone-mock', false, mp);
+  await mp.click('[data-action="mock-next"]');
+  await mp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok((await strokes()) === 0, '模試の2問目：白紙');
+  await mp.click('[data-action="mock-prev"]');
+  await mp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q1'));
+  ok((await strokes()) === 1, '前へ：1問目のメモが戻る');
+  ok(!JSON.stringify(await mp.evaluate(() => ({ ...localStorage }))).includes('模試のメモ'), 'メモは localStorage（途中保存など）に入らない');
+  await mp.click('.quiz-bar [data-action="mock-exit"]');
+  await mp.waitForSelector('[data-action="mock-start"]');
+  ok((await mp.locator(panel).count()) === 0, '中断するとパネルは閉じる');
+  await mp.click('[data-action="mock-start"]');
+  await mp.waitForSelector('.mock-exam');
+  await openMemo();
+  ok((await strokes()) === 0, '再開：手書きは白紙（中断をまたいで残さない）');
+  await tab('text');
+  ok((await mp.inputValue(`${panel} .memo-text`)) === '', '再開：文字のメモも白紙');
+  await tab('draw');
+
+  step('メモ：幅360でもはみ出さない・ボタンは指で押せる大きさ');
+  await mp.setViewportSize({ width: 360, height: 780 });
+  await mp.waitForTimeout(200);
+  await noSideScroll('メモ（幅360・模試）', mp);
+  await auditOk('メモ（幅360・模試）', mp);
+  const headFit = await mp.evaluate(() => {
+    const p = document.getElementById('tools-panel').getBoundingClientRect();
+    const c = document.querySelector('#tools-panel .tools-close').getBoundingClientRect();
+    return Math.round(c.right) <= Math.round(p.right) + 1;
+  });
+  ok(headFit, '幅360：見出しの段（タブ・道具・×）がパネルに収まる');
+  await drawLine(0.1, 0.5, 0.5, 0.5);
+  ok((await strokes()) === 1, '幅360でも描ける');
+  await shot('memo-phone-360', false, mp);
+  await mc.close();
 }
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');
