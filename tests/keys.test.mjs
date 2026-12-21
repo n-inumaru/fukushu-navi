@@ -1,7 +1,7 @@
 // パソコンのキー操作の対応表のテスト（設計書 24 フェーズ3）。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mockKey, quizKey } from '../js/keys.js';
+import { calcKey, mockKey, quizKey } from '../js/keys.js';
 
 const ev = (key, o = {}) => ({ key, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false, isComposing: false, keyCode: 0, ...o });
 
@@ -177,4 +177,56 @@ test('模試：長押し・Ctrl・Alt・Meta つき・変換中は何もしな�
   }
   assert.equal(mockKey(ev('Enter', { isComposing: true }), mock), null);
   assert.equal(mockKey(ev('Enter', { shiftKey: true }), mock), null);
+});
+
+// ---- 電卓が開いているとき（設計書 27） ----
+
+const calcOpen = { open: true, inInput: false };
+
+test('電卓：数字・小数点・＋−＊／・＝・Backspace は電卓へ', () => {
+  for (const d of '0123456789') assert.equal(calcKey(ev(d), calcOpen), d);
+  assert.equal(calcKey(ev('.'), calcOpen), '.');
+  assert.equal(calcKey(ev('+', { shiftKey: true }), calcOpen), '+', '日本語の配列の ＋ は Shift つき');
+  assert.equal(calcKey(ev('-'), calcOpen), '-');
+  assert.equal(calcKey(ev('*', { shiftKey: true }), calcOpen), '*');
+  assert.equal(calcKey(ev('/'), calcOpen), '/');
+  assert.equal(calcKey(ev('='), calcOpen), '=');
+  assert.equal(calcKey(ev('Backspace'), calcOpen), 'BS');
+});
+
+test('電卓：テンキーの Enter は ＝。テンキーでない Enter は今のまま（null）', () => {
+  assert.equal(calcKey(ev('Enter', { code: 'NumpadEnter' }), calcOpen), '=');
+  assert.equal(calcKey(ev('Enter', { code: 'Enter' }), calcOpen), null);
+  assert.equal(calcKey(ev('Enter'), calcOpen), null);
+});
+
+test('電卓：Esc で閉じる', () => {
+  assert.equal(calcKey(ev('Escape'), calcOpen), 'close');
+});
+
+test('電卓：←・→・Ctrl+Enter・A〜J・R は今のまま（null）', () => {
+  for (const k of ['ArrowLeft', 'ArrowRight', 'a', 'J', 'r', 'R', ' ', 'Tab']) assert.equal(calcKey(ev(k), calcOpen), null, k);
+  assert.equal(calcKey(ev('Enter', { ctrlKey: true }), calcOpen), null);
+  assert.equal(calcKey(ev('Enter', { ctrlKey: true, code: 'NumpadEnter' }), calcOpen), null);
+});
+
+test('電卓：開いている間は 0・1・2 が電卓に入る（わからない・自信のキーにはならない）', () => {
+  // 画面側は calcKey を先に呼び、何か返れば quizKey は呼ばない
+  for (const k of ['0', '1', '2']) assert.equal(calcKey(ev(k), calcOpen), k);
+});
+
+test('電卓：入力欄にいるとき・閉じているときは効かない', () => {
+  for (const k of ['1', '+', 'Backspace', 'Escape', '=']) {
+    assert.equal(calcKey(ev(k), { open: true, inInput: true }), null, `入力欄の ${k}`);
+    assert.equal(calcKey(ev(k), { open: false, inInput: false }), null, `閉じている ${k}`);
+  }
+});
+
+test('電卓：長押し・Ctrl・Alt・Meta つき・変換中は効かない', () => {
+  assert.equal(calcKey(ev('1', { repeat: true }), calcOpen), null);
+  assert.equal(calcKey(ev('1', { ctrlKey: true }), calcOpen), null);
+  assert.equal(calcKey(ev('1', { altKey: true }), calcOpen), null);
+  assert.equal(calcKey(ev('1', { metaKey: true }), calcOpen), null);
+  assert.equal(calcKey(ev('1', { isComposing: true }), calcOpen), null);
+  assert.equal(calcKey(ev('Backspace', { keyCode: 229 }), calcOpen), null);
 });

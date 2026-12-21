@@ -1101,6 +1101,237 @@ body.in-quiz .view {
   }
 }
 
+/* ---- 出題画面の道具のパネル：電卓（js/tools-panel.js・js/calc.js。設計書 27） ---- */
+
+/* 上のバーのボタン（電卓）。押している間は色をつける */
+.quiz-tools {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.tool-btn[aria-pressed="true"] {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+/* パネルを開いている間：問題の領域の下に、パネルの高さぶんの余白（問題文・選択肢の最後までスクロールで見える） */
+body.in-quiz.tools-open .view {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 190px + var(--tools-h, 0px));
+}
+
+/* 画面の下に固定。答え合わせ・次へのボタン（.quiz-actions。高さは --qa-h）の上、キーボードが出たらその上 */
+.tools-panel {
+  position: fixed;
+  right: 0;
+  bottom: calc(var(--kb, 0px) + var(--qa-h, 0px));
+  left: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  max-width: 600px;
+  height: var(--tools-h, 290px);
+  margin: 0 auto;
+  padding: 0 8px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.12);
+}
+
+/* つまみ（と見出しの段）：上下に引いて高さを変える。引いている間は画面をスクロールさせない */
+.tools-drag {
+  flex: none;
+  cursor: ns-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tools-grip {
+  display: block;
+  width: 40px;
+  height: 4px;
+  margin: 6px auto 2px;
+  border-radius: 2px;
+  background: var(--axis);
+}
+
+.tools-panel.is-dragging .tools-grip {
+  background: var(--accent);
+}
+
+.tools-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding-left: 4px;
+}
+
+.tools-title {
+  flex: none;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.calc-expr {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calc-mem {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  visibility: hidden;
+}
+
+.calc-mem.is-on {
+  visibility: visible;
+}
+
+.tools-close {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  margin: -9px -6px -9px 0; /* 押せる大きさは 44px、段の高さは 26px のまま */
+  cursor: pointer;
+}
+
+.tools-close .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.calc {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.calc-value {
+  display: block;
+  flex: none;
+  height: 36px;
+  padding: 0 4px;
+  overflow: hidden;
+  font-size: 30px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 36px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.calc-value.is-long {
+  font-size: 21px;
+}
+
+.calc-value.is-err {
+  color: var(--critical-ink);
+}
+
+/* ボタン：7 列 × 4 段。パネルの高さに合わせて伸び縮みする（最小の高さで約 40px） */
+.calc-keys {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(38px, 1fr));
+  gap: 5px;
+  min-height: 0;
+}
+
+.ck {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.ck-fn {
+  color: var(--ink-2);
+  font-size: 15px;
+}
+
+.ck-op {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-size: 22px;
+}
+
+.ck-eq {
+  background: var(--accent);
+  color: #fff;
+  font-size: 22px;
+}
+
+.ck-ac {
+  color: var(--critical-ink);
+  font-size: 16px;
+}
+
+.ck:active,
+.ck.is-pressed {
+  transform: scale(0.94);
+  opacity: 0.8;
+}
+
+/* 「答えに入れる」（記述式で、答え合わせ・採点の前だけ）。出さないときも場所は残す（0 などがずれない） */
+.calc-answer {
+  grid-column: span 2;
+  background: var(--good-wash);
+  color: var(--good-ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.calc-answer.is-off {
+  visibility: hidden;
+}
+
+.calc-answer[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ck {
+    cursor: pointer;
+  }
+
+  .ck:hover {
+    filter: brightness(0.97);
+  }
+}
+
 /* ---- 練習の結果 ---- */
 
 .result-card {

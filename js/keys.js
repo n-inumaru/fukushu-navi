@@ -6,6 +6,7 @@
 //   模試：A〜J＝選ぶ・Enter／→＝次へ（最後の問題の Enter は採点）・←＝前へ・R＝見直しの印
 //   記述の入力欄にいるとき：文字の入力に使うので、キーは全部効かない。Ctrl+Enter（答え合わせ）と Esc（入力欄を閉じる）だけ
 //   スマホ（pointer: coarse）の入力欄：Enter でキーボードを閉じる（今までどおり）
+//   電卓が開いているとき（設計書 27）：数字・演算子・BS・＝・テンキーの Enter は電卓へ、Esc で閉じる（calcKey。先に呼ぶ）
 import { LETTERS } from './grade.js';
 
 /** キー名 → 表示（ボタンの横に出す名前）。画面側の部品と、テストで同じものを見る */
@@ -76,6 +77,29 @@ export function quizKey(e, s) {
       return p >= 0 ? `pick:${p}` : null;
     }
   }
+}
+
+/**
+ * 電卓が開いているときのキー（設計書 27。練習・今日の復習・模試で共通）。quizKey・mockKey より先に呼ぶ。
+ * 0〜9・小数点・＋−＊／・Backspace（BS）・＝・テンキーの Enter（＝）は電卓へ。Esc＝電卓を閉じる。
+ * そのほかのキー（Enter・←・→・Ctrl+Enter・A〜J など）は null＝今までどおり quizKey・mockKey へ。
+ * 数字は電卓に取られるので、そのあいだ 0＝わからない・1＝自信あり・2＝あやふや は効かない（ボタンで押す）。
+ * 入力欄にいるとき・電卓が閉じているときは null。Shift は見ない（日本語の配列では ＋ と ＊ が Shift つき）
+ * @param {object} e quizKey と同じ（code も見る：テンキーの Enter は 'NumpadEnter'）
+ * @param {{ open: boolean, inInput: boolean }} s open＝電卓が開いている／inInput＝入力欄にいる
+ * @returns {string|null} 電卓のキーの名前（js/calc.js の CALC_KEYS）か 'close'
+ */
+export function calcKey(e, s) {
+  if (!s.open || s.inInput || !e || e.repeat || e.altKey || e.metaKey || e.ctrlKey || composing(e)) return null;
+  const k = e.key;
+  if (/^[0-9]$/.test(k)) return k;
+  if (k === '.' || k === 'Decimal') return '.';
+  if (k === '+' || k === '-' || k === '*' || k === '/') return k;
+  if (k === '=') return '=';
+  if (k === 'Enter' && e.code === 'NumpadEnter') return '=';
+  if (k === 'Backspace') return 'BS';
+  if (k === 'Escape') return 'close';
+  return null;
 }
 
 /**

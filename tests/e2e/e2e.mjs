@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.16.0', `${label}：形式 study-navi-result・版1・アプリ 0.16.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.17.0', `${label}：形式 study-navi-result・版1・アプリ 0.17.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -2448,6 +2448,337 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await noSideScroll('分析タブ（幅360・すべて）', sp);
   await shot('stats-pack-360', true, sp);
   await sc.close();
+}
+
+// ---------------------------------------------------------------
+// 出題画面の電卓（設計書 27 フェーズ1）：上のバーのボタンで開く／閉じる・下のボタンの上に乗る（開いたまま答え合わせ・次へが押せる）・
+// 「答えに入れる」（記述式で答え合わせ・採点の前だけ）・問題を移っても値が残る・回が終わると閉じて消える・つまみで高さ（端末ごとに覚える）・
+// 模試でも開ける・パソコンのキー（数字などは電卓へ、Esc で閉じる、0〜2 は電卓に入る）・スマホの幅のスクリーンショット
+{
+  const CALC_PACK = {
+    format: 1,
+    id: 'calc',
+    title: '電卓用パック（架空）',
+    version: '1',
+    exam: { title: 'テスト', areas: [['1', '計算']], topics: { '1.1': '四則' } },
+    sets: [
+      {
+        name: 'セットC',
+        qs: [
+          { id: 'calc:1', t: '1.1', k: 'w', q: '2.5 × 4 − 7.5 を計算せよ。', a: ['2.5'], e: '10 − 7.5 = 2.5。' },
+          { id: 'calc:2', t: '1.1', k: 's', q: '正しいのはどれか。', o: ['あ', 'い', 'う', 'え'], a: [0], fix: true, e: 'あ。' },
+          { id: 'calc:3', t: '1.1', k: 'w', q: '144 の正の平方根を答えよ。', a: ['12'], e: '12 × 12 = 144。', n: '補足の文。'.repeat(30) },
+        ],
+      },
+    ],
+  };
+  const CALC_FILE = { name: 'calc.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(CALC_PACK)) };
+  const cc = await browser.newContext(DEVICE);
+  const cp = await cc.newPage();
+  await cp.clock.setFixedTime(NOW);
+  watch(cp, '(calc)');
+  const cnt = () => text('.quiz-count', cp);
+  const tap = (k) => cp.click(`#tools-panel [data-k="${k}"]`);
+  const taps = async (keys) => {
+    for (const k of keys) await tap(k);
+  };
+  const shownC = () => cp.locator('#tools-panel .calc-value').innerText();
+  const exprC = () => cp.locator('#tools-panel .calc-expr').innerText();
+  const panels = () => cp.locator('#tools-panel').count();
+  const pressed = () => cp.getAttribute('[data-action="tool-calc"]', 'aria-pressed');
+  const panelH = () => cp.evaluate(() => Math.round(document.getElementById('tools-panel')?.getBoundingClientRect().height ?? 0));
+  const toolsStore = () => cp.evaluate(() => JSON.parse(localStorage.getItem('study-navi:tools') || '{}'));
+  const answerShown = () => cp.evaluate(() => {
+    const b = document.querySelector('#tools-panel .calc-answer');
+    return !!b && getComputedStyle(b).visibility !== 'hidden';
+  });
+  const openCalc = async () => {
+    await cp.click('[data-action="tool-calc"]');
+    await cp.waitForSelector('#tools-panel');
+  };
+  /** つまみ（見出しの段）をマウスで上下に引く（dy がマイナスなら上へ＝高くなる） */
+  const dragBy = async (dy) => {
+    const b = await cp.locator('#tools-panel .tools-title').boundingBox();
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await cp.mouse.move(x, y);
+    await cp.mouse.down();
+    await cp.mouse.move(x, y + dy / 2, { steps: 4 });
+    await cp.mouse.move(x, y + dy, { steps: 4 });
+    await cp.mouse.up();
+  };
+  /** パネルの下の端が下のボタンの段の上の端と重なり、そのボタンが指で押せる（ほかの物に隠れていない） */
+  const placed = (sel) =>
+    cp.evaluate((s) => {
+      const p = document.getElementById('tools-panel').getBoundingClientRect();
+      const a = document.querySelector('.quiz-actions').getBoundingClientRect();
+      const btn = document.querySelector(s);
+      const r = btn.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return { gap: Math.round(Math.abs(p.bottom - a.top)), free: btn.contains(hit) };
+    }, sel);
+
+  step('電卓：上のバーのボタンで開く。下のボタンの上に乗り、答え合わせは押せる。メモのボタンはまだ出さない（フェーズ2）');
+  await cp.goto(BASE);
+  await cp.waitForSelector('#app:not([hidden]) .view .empty');
+  await cp.click('[data-tab="settings"]');
+  await cp.setInputFiles('#pack-file', CALC_FILE);
+  await answer(true, cp);
+  await cp.click('[data-tab="questions"]');
+  await cp.click('.pack-card[data-id="calc"]');
+  await cp.click('[data-action="start"][data-scope="all"]');
+  await cp.waitForSelector('.quiz');
+  ok((await cp.locator('.quiz-bar [data-action="tool-calc"]').count()) === 1 && (await pressed()) === 'false', '上のバーに電卓のボタン（押していない）');
+  ok((await cp.locator('[data-action^="tool-memo"]').count()) === 0, 'メモのボタンはまだ出さない');
+  ok((await panels()) === 0, '初めはパネルなし');
+  await openCalc();
+  ok((await pressed()) === 'true', '開くとボタンが押された状態（aria-pressed）');
+  ok((await shownC()) === '0' && (await exprC()) === '', '表示は 0');
+  ok((await panelH()) === 290, `初めの高さは 290px（${await panelH()}）`);
+  const g1 = await placed('[data-action="check"]');
+  ok(g1.gap <= 1 && g1.free, `パネルは下のボタンの段の上（すき間 ${g1.gap}px）。答え合わせのボタンは隠れない`);
+  ok(await answerShown(), '記述式・答え合わせの前：「答えに入れる」が出る');
+  await auditOk('電卓を開いた練習（スマホ）', cp);
+  await noSideScroll('電卓を開いた練習（スマホ）', cp);
+
+  step('電卓：押した順に計算 → 「答えに入れる」→ 答え合わせで正解');
+  await taps(['2', '.', '5', '*', '4', '-']);
+  ok((await shownC()) === '10' && (await exprC()) === '10 −', `押した順：2.5×4 で 10、式「10 −」（${await exprC()}）`);
+  await taps(['7', '.', '5', '=']);
+  ok((await shownC()) === '2.5' && (await exprC()) === '10 − 7.5 ＝', `＝で 2.5、式「10 − 7.5 ＝」`);
+  ok((await cp.getAttribute('[data-action="check"]', 'aria-disabled')) === 'true', '入れる前は、答え合わせは押せない');
+  await shot('calc-phone-practice', false, cp);
+  await cp.click('#tools-panel [data-action="calc-answer"]');
+  ok((await cp.inputValue('#written')) === '2.5', '答えの入力欄に 2.5 が入る');
+  ok((await cp.getAttribute('[data-action="check"]', 'aria-disabled')) === null, '入れると答え合わせが押せる（input イベントを通る）');
+  ok((await cp.evaluate(() => document.activeElement?.id)) !== 'written', '入れても入力欄にフォーカスしない（スマホのキーボードを出さない）');
+  await cp.fill('#written', '99');
+  await cp.click('#tools-panel [data-action="calc-answer"]');
+  ok((await cp.inputValue('#written')) === '2.5', '置き換えで入る（足さない）');
+  await cp.click('[data-action="check"]');
+  await cp.waitForSelector('.explain.is-ok');
+  ok(true, '答え合わせで正解');
+  ok((await panels()) === 1 && !(await answerShown()), '答え合わせのあと：パネルは開いたまま・「答えに入れる」は消える');
+  const g2 = await placed('[data-action="conf"][data-v="sure"]');
+  ok(g2.gap <= 1 && g2.free, `自信の段（2段のボタン）の上にも乗る（すき間 ${g2.gap}px）・自信ありが押せる`);
+  await cp.click('[data-action="conf"][data-v="sure"]');
+  await cp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '2 / 3');
+
+  step('電卓：問題を移っても開いたまま・値も残る。選択式では「答えに入れる」が出ない。開いたまま答え合わせ・次へ');
+  ok((await panels()) === 1 && (await pressed()) === 'true', '2問目：開いたまま（バーのボタンも押された状態）');
+  ok((await shownC()) === '2.5' && (await exprC()) === '10 − 7.5 ＝', '値・式が残る');
+  ok(!(await answerShown()), '選択式：「答えに入れる」は出ない（場所だけ残す）');
+  await cp.click('.choices [data-ch="0"]');
+  const g3 = await placed('[data-action="check"]');
+  ok(g3.free, '選択式でも答え合わせのボタンは隠れない');
+  await cp.click('[data-action="check"]');
+  await cp.waitForSelector('.explain');
+  await cp.click('[data-action="conf"][data-v="unsure"]');
+  await cp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '3 / 3');
+  await taps(['AC', '1', '4', '4', 'sqrt']);
+  ok((await shownC()) === '12', '3問目：√144 = 12');
+  await taps(['M+', '5', 'MR']);
+  ok((await cp.locator('#tools-panel .calc-mem.is-on').count()) === 1 && (await shownC()) === '12', 'メモリー：M+ で印「M」・MR で呼び出す');
+  await cp.click('#tools-panel [data-action="calc-answer"]');
+  await cp.click('[data-action="check"]');
+  await cp.waitForSelector('.explain.is-ok');
+  ok(true, '3問目も「答えに入れる」で正解');
+
+  step('電卓：問題の領域の下にパネルの高さぶんの余白（解説の最後までスクロールで見える）');
+  await cp.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await cp.waitForTimeout(200);
+  const room = await cp.evaluate(() => {
+    const e = document.querySelector('.explain').getBoundingClientRect();
+    const p = document.getElementById('tools-panel').getBoundingClientRect();
+    return { e: Math.round(e.bottom), p: Math.round(p.top), pad: getComputedStyle(document.getElementById('view')).paddingBottom };
+  });
+  ok(room.e <= room.p, `いちばん下までスクロールすると、解説の最後がパネルの上に出る（解説の下 ${room.e} ≦ パネルの上 ${room.p}。余白 ${room.pad}）`);
+  await shot('calc-phone-explain', false, cp);
+
+  step('電卓：つまみで高さを変える → 閉じて開き直しても同じ高さ（端末ごとに覚える）。最小・最大');
+  const h0 = await panelH();
+  await dragBy(-100);
+  const h1 = await panelH();
+  ok(Math.abs(h1 - (h0 + 100)) <= 2, `上へ 100px 引くと高くなる（${h0} → ${h1}）`);
+  ok((await toolsStore()).calcH === h1, `localStorage study-navi:tools に calcH ${h1}`);
+  const keyH = await cp.evaluate(() => document.querySelector('#tools-panel .ck[data-k="7"]').getBoundingClientRect().height);
+  ok(keyH > 60, `高くするとボタンも伸びる（${Math.round(keyH)}px）`);
+  await cp.click('#tools-panel [data-action="tool-close"]');
+  ok((await panels()) === 0 && (await pressed()) === 'false', '× で閉じる（バーのボタンも戻る）');
+  ok(!(await cp.evaluate(() => document.body.classList.contains('tools-open'))), '閉じると余白もなくなる');
+  await openCalc();
+  ok((await panelH()) === h1, `開き直しても同じ高さ（${await panelH()}）`);
+  ok((await shownC()) === '12', '閉じて開いても、回のあいだは値が残る');
+  await dragBy(-1000);
+  const maxH = await cp.evaluate(() => window.innerHeight - document.querySelector('.quiz-actions').offsetHeight - document.querySelector('.quiz-bar').offsetHeight - 120);
+  ok(Math.abs((await panelH()) - maxH) <= 1, `最大は 画面 − 下のボタン − 上のバー − 120px（${await panelH()} ≒ ${maxH}）`);
+  await dragBy(1000);
+  ok((await panelH()) === 260, `最小は 260px（${await panelH()}）`);
+  const minKey = await cp.evaluate(() => Math.round(document.querySelector('#tools-panel .ck[data-k="7"]').getBoundingClientRect().height));
+  ok(minKey >= 38, `最小の高さでも、ボタンの高さは約 40px（${minKey}px）`);
+  await cp.click('[data-action="tool-calc"]');
+  ok((await panels()) === 0, 'バーのボタンをもう一度押すと閉じる');
+  await openCalc();
+  ok((await panelH()) === 260, '最小にした高さも覚える');
+  await dragBy(-40);
+
+  step('電卓：回が終わる（結果の画面）と閉じる。次の回は 0 から');
+  await cp.click('[data-action="conf"][data-v="sure"]'); // 最後の問題：自信を選ぶと結果の画面
+  await cp.waitForSelector('.result-card');
+  ok((await panels()) === 0 && (await cp.locator('[data-action="tool-calc"]').count()) === 0, '結果の画面：パネルもバーのボタンもない');
+  ok(!(await cp.evaluate(() => document.body.classList.contains('tools-open'))), '余白も戻る');
+  await cp.click('[data-action="to-list"]');
+  await cp.waitForSelector('[data-action="start"][data-scope="all"]');
+  await cp.click('[data-action="start"][data-scope="all"]');
+  await cp.waitForSelector('.quiz');
+  await openCalc();
+  ok((await shownC()) === '0' && (await cp.locator('#tools-panel .calc-mem.is-on').count()) === 0, '新しい回：表示は 0・メモリーも空');
+  ok((await panelH()) === 300, `高さは覚えたまま（${await panelH()}）`);
+  await cp.click('[data-action="quiz-exit"]');
+  await cp.waitForSelector('[data-action="start"][data-scope="all"]');
+  ok((await panels()) === 0, 'やめるとパネルも閉じる');
+
+  step('電卓：模試でも開ける。記述式に「答えに入れる」（途中保存に入る）。中断で閉じて、再開したら 0 から');
+  await cp.click('[data-tab="mock"]');
+  await cp.waitForSelector('.row-btn[data-action="open-set"][data-pack="calc"]');
+  await cp.click('.row-btn[data-action="open-set"][data-pack="calc"][data-set="セットC"]');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-exam');
+  ok((await cp.locator('.quiz-bar [data-action="tool-calc"]').count()) === 1 && (await cp.locator('.quiz-bar #mock-timer').count()) === 1, '模試の上のバーに電卓のボタン（タイマーも）');
+  await openCalc();
+  const gm = await placed('[data-action="mock-next"]');
+  ok(gm.gap <= 1 && gm.free, `模試：パネルは下のボタンの上・次へが押せる（すき間 ${gm.gap}px）`);
+  ok(await answerShown(), '模試の記述式：「答えに入れる」が出る');
+  await taps(['1', '0', '/', '4', '=']);
+  await cp.click('#tools-panel [data-action="calc-answer"]');
+  ok((await cp.inputValue('#written')) === '2.5', '模試：答えの入力欄に 2.5');
+  const saved = await cp.evaluate(() => Object.values(JSON.parse(localStorage.getItem('study-navi:mock') || '{}'))[0]?.answers?.['calc:1']);
+  ok(saved === '2.5', `途中保存に答えが入る（${saved}）`);
+  await auditOk('電卓を開いた模試（スマホ）', cp);
+  await shot('calc-phone-mock', false, cp);
+  await cp.click('[data-action="mock-next"]');
+  await cp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok((await panels()) === 1 && (await shownC()) === '2.5' && !(await answerShown()), '模試の2問目：開いたまま・値が残る・選択式なので「答えに入れる」なし');
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.waitForSelector('[data-action="mock-start"]');
+  ok((await panels()) === 0, '中断するとパネルは閉じる');
+  await cp.click('[data-action="mock-start"]');
+  await cp.waitForSelector('.mock-exam');
+  ok((await panels()) === 0, '再開：パネルは閉じている');
+  await openCalc();
+  ok((await shownC()) === '0', '再開：電卓は 0 から（中断をまたいで残さない）');
+  await cp.waitForTimeout(3000); // 中断のトーストが消えるまで
+  await shot('calc-phone-dark', false, cp); // テーマの初期値はダーク
+  await cp.evaluate(() => (document.documentElement.dataset.theme = 'light')); // 見た目だけライトにして撮る（設定は変えない）
+  await shot('calc-phone-light', false, cp);
+  await cp.evaluate(() => (document.documentElement.dataset.theme = 'dark'));
+  await cp.click('[data-action="mock-palette"]');
+  await cp.waitForSelector('#sheet[open], dialog[open]');
+  await cp.click('dialog[open] [data-action="mock-finish"]');
+  await answer(true, cp);
+  await cp.waitForSelector('.mock-result');
+  ok((await panels()) === 0 && (await cp.locator('[data-action="tool-calc"]').count()) === 0, '採点の結果：パネルもバーのボタンもない');
+
+  step('電卓：幅360でもはみ出さない・ボタンは指で押せる大きさ');
+  await cp.click('.quiz-bar [data-action="mock-exit"]');
+  await cp.setViewportSize({ width: 360, height: 780 });
+  await cp.click('[data-tab="questions"]');
+  await cp.waitForSelector('.pack-card[data-id="calc"], [data-action="start"][data-scope="all"]');
+  if (await cp.locator('.pack-card[data-id="calc"]').count()) await cp.click('.pack-card[data-id="calc"]'); // 問題タブはパックの中を開いたまま
+  await cp.click('[data-action="start"][data-scope="all"]');
+  await cp.waitForSelector('.quiz');
+  await openCalc();
+  await noSideScroll('電卓（幅360）', cp);
+  await auditOk('電卓（幅360）', cp);
+  await shot('calc-phone-360', false, cp);
+  await cc.close();
+
+  step('電卓：パソコンのキー（数字・演算子・BS・＝・テンキーの Enter は電卓へ。Esc で閉じる。0〜2 は電卓に入る）');
+  const dc = await browser.newContext({ viewport: { width: 1100, height: 800 }, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' });
+  const dp = await dc.newPage();
+  await dp.clock.setFixedTime(NOW);
+  watch(dp, '(calc-keys)');
+  const dShown = () => dp.locator('#tools-panel .calc-value').innerText();
+  const press = (k) => dp.keyboard.press(k);
+  await dp.goto(BASE);
+  await dp.waitForSelector('#app:not([hidden]) .view .empty');
+  await dp.click('[data-tab="settings"]');
+  await dp.setInputFiles('#pack-file', CALC_FILE);
+  await answer(true, dp);
+  await dp.click('[data-tab="questions"]');
+  await dp.click('.pack-card[data-id="calc"]');
+  await dp.click('[data-action="start"][data-scope="all"]');
+  await dp.waitForSelector('.quiz');
+  await dp.click('[data-action="tool-calc"]');
+  await dp.waitForSelector('#tools-panel');
+  ok((await dp.evaluate(() => document.activeElement?.dataset?.action)) !== 'tool-calc', 'バーのボタンは押したあとフォーカスを外す（Enter が次へに効く）');
+  for (const k of ['2', '.', '5', '*', '4', '-', '7', '.', '5', '=']) await press(k);
+  ok((await dShown()) === '2.5', `キーで 2.5×4−7.5＝ → 2.5（${await dShown()}）`);
+  await press('NumpadEnter');
+  ok((await dShown()) === '-5', `テンキーの Enter は ＝（くり返し：2.5 − 7.5 = -5）（${await dShown()}）`);
+  await press('Backspace');
+  ok((await dShown()) === '-5', 'BS は結果には効かない');
+  await press('1');
+  await press('2');
+  await press('3');
+  await press('Backspace');
+  ok((await dShown()) === '12', 'BS：打っている途中の最後の1字を消す');
+  await press('0');
+  ok((await dShown()) === '120' && (await dp.locator('.explain').count()) === 0, '0 は電卓へ（「わからない」にならない）');
+  await press('Enter');
+  ok((await dp.locator('.explain').count()) === 0 && (await dShown()) === '120', 'テンキーでない Enter は今のまま（答え合わせの前なので何もしない）');
+  await press('Escape');
+  ok((await dp.locator('#tools-panel').count()) === 0, 'Esc で電卓を閉じる');
+  await press('0');
+  await dp.waitForSelector('.explain');
+  ok(true, '閉じたあとの 0 は今までどおり「わからない」');
+  await press('Enter');
+  await dp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '2 / 3');
+  await dp.click('[data-action="tool-calc"]');
+  await dp.waitForSelector('#tools-panel');
+  ok((await dShown()) === '120', '開き直すと値はそのまま');
+  await press('a');
+  ok((await dp.getAttribute('.choices [data-ch="0"]', 'aria-pressed')) === 'true', '電卓を開いていても A〜J で選べる');
+  await press('Control+Enter');
+  await dp.waitForSelector('.explain.is-ok');
+  ok(true, 'Ctrl+Enter で答え合わせ');
+  await press('1');
+  ok((await dp.locator('.quiz-prompt').innerText()).includes('自信はありましたか') && (await dShown()) === '1,201', '1 は電卓へ（打っている途中の 120 に続く。自信ありにならない＝ボタンで押す）');
+  await dp.click('[data-action="conf"][data-v="sure"]');
+  await dp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '3 / 3');
+  await press('ArrowLeft');
+  await dp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '2 / 3');
+  ok(true, '← で前へ（今のまま）');
+  await press('ArrowRight');
+  await dp.waitForFunction(() => document.querySelector('.quiz-count')?.innerText === '3 / 3');
+  await dp.click('#written');
+  await dp.keyboard.type('12');
+  ok((await dp.inputValue('#written')) === '12' && (await dShown()) === '1,201', '入力欄にいる間は、数字は入力欄へ（電卓は変わらない）');
+  await press('Escape');
+  ok((await dp.locator('#tools-panel').count()) === 1 && (await dp.evaluate(() => document.activeElement?.id)) !== 'written', '入力欄の Esc は入力欄を閉じるだけ（電卓は開いたまま）');
+  await press('Control+Enter');
+  await dp.waitForSelector('.explain.is-ok');
+  await shot('calc-desktop', false, dp);
+  await dp.click('[data-action="quiz-exit"]');
+  await dp.waitForSelector('[data-action="start"][data-scope="all"]');
+
+  step('電卓：模試でもキーが電卓に入る（R＝見直しの印・→ は今のまま）');
+  await dp.click('[data-tab="mock"]');
+  await dp.click('.row-btn[data-action="open-set"][data-pack="calc"][data-set="セットC"]');
+  await dp.click('[data-action="mock-start"]');
+  await dp.waitForSelector('.mock-exam');
+  await dp.click('[data-action="tool-calc"]');
+  await dp.waitForSelector('#tools-panel');
+  for (const k of ['9', '+', '1', '=']) await press(k);
+  ok((await dShown()) === '10', `模試：キーで 9＋1＝ → 10（${await dShown()}）`);
+  await press('r');
+  ok((await dp.getAttribute('[data-action="mock-flag"]', 'aria-pressed')) === 'true', 'R で見直しの印（今のまま）');
+  await press('ArrowRight');
+  await dp.waitForFunction(() => document.querySelector('.mock-qno')?.innerText.startsWith('Q2'));
+  ok((await dp.locator('#tools-panel').count()) === 1, '→ で次へ。電卓は開いたまま');
+  await press('Escape');
+  ok((await dp.locator('#tools-panel').count()) === 0, '模試でも Esc で閉じる');
+  await dc.close();
 }
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');

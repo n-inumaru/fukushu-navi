@@ -30,6 +30,7 @@ import { closeAllDialogs, closeSheet, confirmDialog, openSheet, sheetHead, toast
 import { choicesHtml, explainHtml, metaHtml, reviewChoicesHtml, stemHtml, writtenHtml } from './q-view.js';
 import { createResultShare, exportButtonHtml } from './result-share.js';
 import { KEY_LABELS, keyHint, mockKey } from './keys.js';
+import { createToolsPanel } from './tools-panel.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 /** 途中保存を書く間隔（秒）。答え・印・移動のたびにも書く */
@@ -46,6 +47,7 @@ export function createMockExam(ctx) {
   let sinceSave = 0;
   let starting = false; // 始める途中（同期を待っている間）に、もう一度押されても1回だけ
   const share = createResultShare(ctx); // 結果の書き出し（設計書 23）
+  const tools = createToolsPanel(); // 電卓のパネル（設計書 27。解いている間だけ）
 
   // =====================================================================
   // 入口
@@ -192,6 +194,7 @@ export function createMockExam(ctx) {
 
   function render(view) {
     view.innerHTML = S.mode === 'exam' ? examHtml() : resultHtml();
+    if (S.mode === 'exam') tools.update({ answerable: current().q.k === 'w' }); // 「答えに入れる」は記述式で、採点の前（設計書 27）
   }
 
   function barHtml(title, right = '') {
@@ -203,6 +206,7 @@ export function createMockExam(ctx) {
             : `<button type="button" class="icon-btn" data-action="mock-exit" aria-label="閉じる">${icon('close')}</button>`
         }
         <div class="quiz-title"><span class="quiz-label">${esc(title)}</span><span class="quiz-mode">${esc(S.pack.title)}・模試</span></div>
+        ${S.mode === 'exam' ? `<div class="quiz-tools">${tools.barHtml()}</div>` : ''}
         ${right}
       </header>`;
   }
@@ -346,6 +350,7 @@ export function createMockExam(ctx) {
   async function onAction(btn) {
     if (!S) return;
     if (S.dropped && btn.dataset.action !== 'mock-exit') return;
+    if (S.mode === 'exam' && !S.finishing && tools.onAction(btn)) return; // 電卓（設計書 27）
     const a = btn.dataset.action;
     if (a === 'close-sheet') {
       closeSheet();
@@ -467,6 +472,7 @@ export function createMockExam(ctx) {
         tx.put('runs', rec.run);
       });
       saveProgress(p.packId, p.setName, null);
+      tools.end(); // 回が終わった → 電卓を閉じて、値も消す
       ctx.requestPersist?.();
       S = { mode: 'result', pack, byQid, run: rec.run, grade: rec.grade, fresh: true, filter: 'all' };
       if (timeUp) toast('時間になりました。採点しました');
@@ -537,6 +543,7 @@ export function createMockExam(ctx) {
     clearInterval(timer);
     timer = 0;
     closeSheet();
+    tools.end();
     S = null;
   }
 
@@ -558,10 +565,12 @@ export function createMockExam(ctx) {
   /** パソコンのキー操作（対応表は js/keys.js。ここは、返ってきた操作に今のボタンの処理を呼ぶだけ） */
   function onKeydown(e) {
     if (!S || S.mode !== 'exam' || S.finishing || S.dropped || document.querySelector('dialog[open]')) return;
+    const inInput = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (tools.onKeydown(e, inInput)) return; // 電卓が開いているとき：数字・演算子などは電卓へ（設計書 27）
     const { qid, q } = current();
     const order = S.p.orders[qid] || [];
     const act = mockKey(e, {
-      inInput: /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName),
+      inInput,
       coarse: !!coarse(),
       optionCount: q.k === 'w' ? 0 : order.length,
       first: S.p.idx === 0,

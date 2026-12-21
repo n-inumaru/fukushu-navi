@@ -12,12 +12,14 @@ import { closeSheet, toast } from './ui.js';
 import { reviewRun } from './today.js';
 import { createResultShare, exportButtonHtml } from './result-share.js';
 import { KEY_LABELS, keyHint, quizKey } from './keys.js';
+import { createToolsPanel } from './tools-panel.js';
 
 const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
 
 export function createQuiz(ctx) {
   let S = null; // 出題中の回（null ＝出題していない）
   const share = createResultShare(ctx); // 結果の書き出し（設計書 23）
+  const tools = createToolsPanel(); // 電卓のパネル（設計書 27）
 
   /**
    * @param {{ kind: 'practice'|'review', pack?: object, packs: Map<string,object>, questions: object[], scope?: object,
@@ -101,13 +103,20 @@ export function createQuiz(ctx) {
 
   function render(view) {
     view.innerHTML = S.done ? doneHtml() : questionHtml();
+    if (!S.done) {
+      // 「答えに入れる」は、記述式で答え合わせの前だけ（設計書 27）
+      const { qid, q } = current();
+      tools.update({ answerable: q.k === 'w' && !S.checks.has(qid) });
+    }
   }
 
-  function barHtml(right) {
+  /** 上のバー。withTools＝電卓のボタンを出す（解いている間だけ。結果の画面には出さない） */
+  function barHtml(right, withTools = false) {
     return `
       <header class="quiz-bar">
         <button type="button" class="icon-btn" data-action="quiz-exit" aria-label="やめる">${icon('close')}</button>
         <div class="quiz-title"><span class="quiz-label">${esc(S.label)}</span><span class="quiz-mode">${S.kind === 'review' ? '今日' : `${esc(S.pack.title)}・練習`}</span></div>
+        ${withTools ? `<div class="quiz-tools">${tools.barHtml()}</div>` : ''}
         <span class="quiz-count">${right}</span>
       </header>`;
   }
@@ -122,7 +131,7 @@ export function createQuiz(ctx) {
     const body = q.k === 'w' ? writtenHtml(q, ans, !!chk) : choicesHtml(q, order, ans, !!chk);
     return `
       <div class="quiz">
-        ${barHtml(`${S.idx + 1} / ${total}`)}
+        ${barHtml(`${S.idx + 1} / ${total}`, true)}
         <div class="quiz-meter" aria-hidden="true"><span style="width:${Math.round((S.results.size / total) * 100)}%"></span></div>
         <article class="q-card" data-qid="${esc(qid)}">
           ${metaHtml(q, { pack, showPack: S.kind === 'review' && S.packs.size > 1 })}
@@ -211,7 +220,9 @@ export function createQuiz(ctx) {
   // =====================================================================
 
   async function onAction(btn) {
-    if (!S || S.busy) return;
+    if (!S) return;
+    if (!S.done && tools.onAction(btn)) return; // 電卓（設計書 27）
+    if (S.busy) return;
     const a = btn.dataset.action;
     if (a === 'quiz-exit' || a === 'to-list') {
       exit();
@@ -345,6 +356,7 @@ export function createQuiz(ctx) {
     if (!S.checks.has(current().qid)) return; // 答え合わせの前は進めない
     if (S.idx >= S.qids.length - 1) {
       S.done = true;
+      tools.end(); // 回が終わった → 電卓を閉じて、値も消す
       ctx.runEnded?.(); // 解き終わり → 同期（オンのときだけ）
     } else S.idx += 1;
     S.shownAt = Date.now();
@@ -372,6 +384,7 @@ export function createQuiz(ctx) {
 
   function close() {
     closeSheet();
+    tools.end();
     S = null;
   }
 
@@ -395,10 +408,12 @@ export function createQuiz(ctx) {
   /** パソコンのキー操作（対応表は js/keys.js。ここは、返ってきた操作に今のボタンの処理を呼ぶだけ） */
   function onKeydown(e) {
     if (!S || S.done || S.busy || document.querySelector('dialog[open]')) return;
+    const inInput = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (tools.onKeydown(e, inInput)) return; // 電卓が開いているとき：数字・演算子などは電卓へ（設計書 27）
     const { qid, q } = current();
     const chk = S.checks.get(qid) || null;
     const act = quizKey(e, {
-      inInput: /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName),
+      inInput,
       coarse: !!coarse(),
       checked: !!chk,
       result: chk?.result ?? null,
