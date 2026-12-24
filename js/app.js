@@ -19,7 +19,7 @@ import { createTonightControl, googleScopes } from './tonight-control.js';
 import { createGoogleAuth } from './drive.js';
 import { CLIENT_ID } from './sync-config.js';
 
-export const APP_VERSION = '0.18.0'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.18.1'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -41,6 +41,8 @@ function readTab() {
   }
 }
 
+let shownLevel = null; // いまいる履歴の段（「戻る」のとき、どの段から戻ったかを見分ける）
+
 /** 画面の部品に渡す道具 */
 const ctx = {
   get db() {
@@ -58,6 +60,7 @@ const ctx = {
   /** 戻るボタン（スマホの「戻る」も）で1つ前の画面に戻れるように、履歴を1段積む */
   pushLevel(level) {
     history.pushState({ level }, '');
+    shownLevel = level;
   },
   /** 積んだ段から戻る（積んでいなければ、すぐ閉じる） */
   popLevel(level, close) {
@@ -304,15 +307,18 @@ function onChange(e) {
 /** スマホの「戻る」：積んだ段（パックの中・模試のセット・出題中・模試を解いている間）から1つ戻る */
 function onPopState() {
   const level = history.state?.level ?? null;
+  const from = shownLevel;
+  shownLevel = level;
   if (quiz.isActive() && level !== 'quiz') {
     quiz.close();
     sync.runEnded(); // スマホの「戻る」でやめた → 解いた分を同期（オンのときだけ）
   }
   if (exam.isActive() && level !== 'mock') exam.close();
-  if (!level) {
-    questionsView.closePack();
-    mockView.closeSet();
-  }
+  // パックの中・模試のセットは、その段から出たときに閉じる（両方の段が積んであるとき、戻った先の段を見るだけでは閉じられない）。
+  // 出題（quiz・mock）へ進んだときは開いたまま
+  const leftTo = (own) => !level || (from === own && level !== own && level !== 'quiz' && level !== 'mock');
+  if (leftTo('pack')) questionsView.closePack();
+  if (leftTo('mock-set')) mockView.closeSet();
   render();
 }
 

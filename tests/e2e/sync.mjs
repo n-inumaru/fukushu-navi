@@ -54,7 +54,7 @@ async function newDevice(label, iso) {
     if (!u.startsWith(`http://localhost:${PORT}/`) && !/^(data|blob):/.test(u)) dev.net.push(u);
   });
   await c.route('https://accounts.google.com/**', (route) =>
-    route.request().url().startsWith('https://accounts.google.com/gsi/client')
+    dev.gsiOff ? route.abort('internetdisconnected') : route.request().url().startsWith('https://accounts.google.com/gsi/client')
       ? route.fulfill({ status: 200, contentType: 'text/javascript', body: fakeGsiScript })
       : route.fulfill({ status: 404, body: '' }),
   );
@@ -574,6 +574,24 @@ await syncNow(B);
 ok((await idb(B, 'attempts')).filter((a) => a.qid.startsWith('sample:')).length === 0, 'B のサンプルの記録も消えた（生き返らない）');
 ok((await idb(B, 'questions')).length === 0 && (await idb(B, 'packs')).length === 0, 'B のパックも消えた');
 ok(packNames().length === 0, 'ドライブのパックのファイルも消えた');
+
+step('圏外で開いた：電波が戻ったら、開き直さなくても、次のタップで同期が始まる');
+A.gsiOff = true; // Google のログインのスクリプトも読み込めない
+A.offline = true;
+await A.p.reload();
+await A.p.waitForSelector('#app:not([hidden])');
+await A.p.click('[data-tab="today"]');
+await A.p.waitForTimeout(500);
+ok((await A.p.evaluate(() => typeof window.google)) === 'undefined', '圏外：ログインの準備ができていない');
+A.gsiOff = false;
+A.offline = false;
+await A.p.clock.setFixedTime(new Date('2026-12-06T23:40:00+09:00'));
+const hitsBack = A.hits;
+await A.p.click('[data-tab="questions"]'); // このタップで準備をやり直す
+await A.p.waitForTimeout(500);
+await A.p.click('[data-tab="today"]'); // 次のタップでトークンを取って同期
+await until(async () => A.hits > hitsBack && Date.now() - A.lastHitAt > 600, '電波が戻ったあとのタップで同期する');
+ok((await syncState(A)).lastResult.code === 'ok', '同期できた');
 
 step('同期をオフにする：ヒントを消す。開き直すと、外部への通信が1つもない');
 await openSettings(A);

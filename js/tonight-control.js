@@ -48,6 +48,7 @@ export function createTonightControl({ auth, getDb, onUpdate, onImported = () =>
   });
   let silentFails = 0;
   let lastSilentAt = 0;
+  let lastReadyAt = 0;
   let started = false;
 
   const enabled = () => loadTonightState().enabled;
@@ -75,9 +76,16 @@ export function createTonightControl({ auth, getDb, onUpdate, onImported = () =>
   // ---- 起動後の最初のタップで、静かにトークンを取る（同期がオンなら、同期の側が先に取ることが多い。どちらでも onToken で確かめる） ----
   function onTap(e) {
     const s = loadTonightState();
-    if (!s.enabled || !s.accountHint || usable() || auth.isPending() || !auth.isReady() || silentFails >= MAX_SILENT_FAILS) return;
+    if (!s.enabled || !s.accountHint || usable() || auth.isPending() || silentFails >= MAX_SILENT_FAILS) return;
     const t = e.target instanceof Element ? e.target : null;
     if (t?.closest('input, textarea, select, label, [data-sync-self]')) return;
+    if (!auth.isReady()) {
+      // 圏外で開いたなどで、ログインの準備ができていない → やり直す（窓は出ない）。できたら、次のタップでトークンを取る
+      if (Date.now() - lastReadyAt < SILENT_GAP_MS) return;
+      lastReadyAt = Date.now();
+      auth.ready().catch(() => {});
+      return;
+    }
     if (Date.now() - lastSilentAt < SILENT_GAP_MS) return;
     lastSilentAt = Date.now();
     auth.request({ hint: s.accountHint, timeoutMs: 60 * 1000 }).then(

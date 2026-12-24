@@ -38,6 +38,7 @@ export function createSyncControl({ getDb, getSettings, setSettings, appVersion,
   });
   let silentFails = 0;
   let lastSilentAt = 0;
+  let lastReadyAt = 0;
   let runEndTimer = 0;
   let started = false;
 
@@ -62,10 +63,17 @@ export function createSyncControl({ getDb, getSettings, setSettings, appVersion,
   // ---- 起動後の最初のタップで、静かにトークンを取る ----
   function onTap(e) {
     const s = loadSyncState();
-    if (!s.enabled || !s.accountHint || syncToken() || auth.isPending() || !auth.isReady() || silentFails >= MAX_SILENT_FAILS) return;
+    if (!s.enabled || !s.accountHint || syncToken() || auth.isPending() || silentFails >= MAX_SILENT_FAILS) return;
     const t = e.target instanceof Element ? e.target : null;
     // 入力欄（キーボードが閉じてしまう）と、自分でログインするボタンでは取らない
     if (t?.closest('input, textarea, select, label, [data-sync-self]')) return;
+    if (!auth.isReady()) {
+      // 圏外で開いたなどで、ログインの準備ができていない → やり直す（窓は出ない）。できたら、次のタップでトークンを取る
+      if (Date.now() - lastReadyAt < SILENT_GAP_MS) return;
+      lastReadyAt = Date.now();
+      auth.ready().catch(() => {});
+      return;
+    }
     if (Date.now() - lastSilentAt < SILENT_GAP_MS) return;
     lastSilentAt = Date.now();
     auth.request({ hint: s.accountHint, timeoutMs: 60 * 1000 }).then(

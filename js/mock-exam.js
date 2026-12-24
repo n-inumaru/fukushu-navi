@@ -458,6 +458,7 @@ export function createMockExam(ctx) {
       closeAllDialogs();
       document.activeElement?.blur?.();
     }
+    const session = S; // 保存を待つ間に「戻る」で閉じたかを、あとで見分ける
     const { p, pack, byQid } = S;
     try {
       const prev = await Promise.all(p.qids.map((qid) => ctx.db.get('srs', qid)));
@@ -472,15 +473,23 @@ export function createMockExam(ctx) {
         tx.put('runs', rec.run);
       });
       saveProgress(p.packId, p.setName, null);
-      tools.end(); // 回が終わった → 電卓・メモを閉じて、値・メモも消す
       ctx.requestPersist?.();
+      if (S !== session) {
+        // 保存を待つ間に閉じた：結果の画面は割り込ませない（記録は残っている。履歴から見られる）
+        toast('採点しました。結果は模試の履歴から見られます');
+        ctx.runEnded?.();
+        if (!S) ctx.render();
+        return;
+      }
+      tools.end(); // 回が終わった → 電卓・メモを閉じて、値・メモも消す
       S = { mode: 'result', pack, byQid, run: rec.run, grade: rec.grade, fresh: true, filter: 'all' };
       if (timeUp) toast('時間になりました。採点しました');
       ctx.runEnded?.(); // 採点した → 同期（オンのときだけ）
     } catch (e) {
       console.error(e);
       toast('保存できませんでした。端末の空き容量を確認して、もう一度「採点する」を押してください');
-      if (S?.mode === 'exam') S.finishing = false; // 途中保存は残っている。時間は止めたまま
+      if (S !== session) return; // もう閉じている（途中保存は残っている）
+      S.finishing = false; // 途中保存は残っている。時間は止めたまま
     }
     window.scrollTo({ top: 0 });
     ctx.render();
@@ -497,6 +506,7 @@ export function createMockExam(ctx) {
 
   /** 中断（途中まで保存）／結果を閉じる */
   function exit() {
+    if (S.mode === 'exam' && S.finishing) return; // 採点を保存しているところ（すぐ結果の画面になる）
     if (S.mode === 'exam' && !S.dropped) {
       stopClock();
       toast(isBlankProgress(S.p) ? '何も解いていないので、保存していません' : '途中まで保存しました。模試タブの「続きから」で再開できます');

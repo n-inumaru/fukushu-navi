@@ -1544,7 +1544,7 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
     return { name: dl.suggestedFilename(), text: fileText, json: JSON.parse(fileText) };
   };
   const checkCommon = (r, label) => {
-    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.18.0', `${label}：形式 study-navi-result・版1・アプリ 0.18.0`);
+    ok(r.json.format === 'study-navi-result' && r.json.version === 1 && r.json.appVersion === '0.18.1', `${label}：形式 study-navi-result・版1・アプリ 0.18.0`);
     ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(r.json.exportedAt), `${label}：日時は時刻帯つき（${r.json.exportedAt}）`);
     ok(r.json.items.every((x, i) => x.no === i + 1 && ['ok', 'ng'].includes(x.result)), `${label}：番号は1から順に`);
     ok(r.json.items.filter((x) => x.result === 'ok' && x.conf === 'sure').every((x) => !('q' in x)), `${label}：正解・自信ありの問題に問題文はない`);
@@ -3090,6 +3090,70 @@ step('端末がダーク・幅360：サンプルを「問題」タブから取�
   await shot('memo-phone-360', false, mp);
   await mc.close();
 }
+
+step('戻る：問題タブのパックと模試タブのセットを両方開いたとき、戻る1回で、いま見ている画面が閉じる');
+const navCtx = await browser.newContext(DEVICE);
+const nav = await navCtx.newPage();
+watch(nav, '(戻る)');
+await nav.goto(BASE);
+await nav.waitForSelector('#app:not([hidden])');
+await nav.setInputFiles('#pack-file', SAMPLE);
+await answer(true, nav);
+const openPackIn = async () => {
+  await nav.click('[data-tab="questions"]');
+  await nav.click('[data-action="open-pack"]');
+  await nav.waitForSelector('[data-action="start"][data-scope="all"]');
+};
+const openSetIn = async () => {
+  await nav.click('[data-tab="mock"]');
+  await nav.click('[data-action="open-set"]');
+  await nav.waitForSelector('[data-action="mock-start"]');
+};
+await openPackIn();
+await openSetIn();
+await nav.click('.topbar-back');
+await nav.waitForTimeout(400);
+ok((await nav.locator('[data-action="open-set"]').count()) > 0, 'パック → 模試のセット：戻る1回で模試の一覧に');
+await nav.click('[data-tab="questions"]');
+await nav.waitForSelector('[data-action="start"][data-scope="all"]');
+ok(true, '問題タブのパックは開いたまま');
+await nav.click('.topbar-back');
+await nav.waitForSelector('[data-action="open-pack"]');
+ok(true, '問題タブも、戻る1回でパックの一覧に');
+await openSetIn();
+await openPackIn();
+await nav.evaluate(() => history.back());
+await nav.waitForTimeout(400);
+ok((await nav.locator('[data-action="open-pack"]').count()) > 0, '模試のセット → パック：端末の戻る1回でパックの一覧に');
+await nav.click('[data-tab="mock"]');
+await nav.waitForSelector('[data-action="mock-start"]');
+ok(true, '模試タブのセットは開いたまま');
+
+step('模試：採点を保存している間に「戻る」を押しても、結果の画面が勝手に開かない（記録は残る）');
+await nav.click('[data-action="mock-start"]');
+await nav.waitForSelector('.mock-exam');
+await nav.evaluate(() => {
+  // 書き込みの終わりの知らせを1秒遅らせる（遅い端末のつもり）
+  const real = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+  Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+    configurable: true,
+    get: real.get,
+    set(fn) {
+      real.set.call(this, this.mode === 'readwrite' ? (e) => setTimeout(() => fn.call(this, e), 1000) : fn);
+    },
+  });
+});
+await nav.click('[data-action="mock-flag"]');
+await nav.click('[data-action="mock-palette"]');
+await nav.click('#sheet [data-action="mock-finish"]');
+await answer(true, nav);
+await nav.waitForTimeout(150);
+await nav.evaluate(() => history.back());
+await nav.waitForTimeout(2000);
+ok((await nav.locator('.mock-result').count()) === 0, '戻ったあとに、結果の画面が割り込まない');
+ok((await idb('runs', nav)).filter((r) => r.mode === 'mock').length === 1, '採点した記録は保存してある');
+ok((await nav.locator('[data-action="mock-result"]').count()) === 1, '模試のセットの画面の履歴に、その回が出ている');
+await navCtx.close();
 
 step('同期がオフ：最初から最後まで、外部への通信が1つもない');
 ok(external.length === 0, `外部への通信 0件${external.length ? `（${[...new Set(external)].slice(0, 5).join(', ')}）` : ''}`);
