@@ -1,7 +1,7 @@
 // 問題パックの検証と取り込みのテスト。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { importPack, packToRecords, planPackImport, validatePack } from '../js/packs.js';
+import { importPack, MAX_FIG_CHARS, packFromRecords, packHash, packToRecords, planPackImport, validatePack } from '../js/packs.js';
 import { freshDb, samplePack, samplePackText } from './fixtures.mjs';
 
 /** サンプルパックを少し壊して検証し、エラーの文を1つにつなげて返す */
@@ -30,7 +30,7 @@ test('壊れた入力：JSON でない・形が違う・必須の項目がない
   assert.match(validatePack('{ 壊れた').errors[0], /JSON として読めません/);
   assert.match(validatePack('[1,2]').errors[0], /問題パックの形ではありません/);
   assert.match(validatePack(null).errors[0], /問題パックの形ではありません/);
-  assert.match(errorsOf((p) => (p.format = 2)), /format が 1 ではありません/);
+  assert.match(errorsOf((p) => (p.format = 3)), /format が 1 か 2 ではありません/);
   assert.match(errorsOf((p) => (p.id = 'Sample Pack')), /id は/);
   assert.match(errorsOf((p) => delete p.title), /title/);
   assert.match(errorsOf((p) => delete p.version), /version/);
@@ -147,4 +147,57 @@ test('IndexedDB に取り込む：2回目は更新として扱われ、履歴は
   assert.equal(bad.ok, false);
   assert.equal((await db.getAll('packs')).length, 1);
   db.close();
+});
+
+// ---- 図（設計書 28） ----
+const FIG = { src: 'data:image/png;base64,iVBORw0KGgo=', alt: '架空の図' };
+const figPack = () => {
+  const p = samplePack();
+  p.format = 2;
+  const q = p.sets[0].qs.find((x) => x.k === 's');
+  q.f = [{ ...FIG }];
+  q.of = q.o.map((_, i) => (i === 0 ? null : { ...FIG, alt: `図${i}` }));
+  return { p, q };
+};
+
+test('図：正しい図は残り、取り込んで組み立て直しても同じハッシュ', async () => {
+  const { p, q } = figPack();
+  const v = validatePack(p);
+  assert.equal(v.ok, true, v.errors?.join('\n'));
+  assert.deepEqual(v.warnings, []);
+  assert.equal(v.pack.format, 2);
+  const db = await freshDb();
+  assert.equal((await importPack(db, p)).ok, true);
+  const qs = await db.getAllByIndex('questions', 'packId', 'sample');
+  const saved = qs.find((x) => x.qid === q.id);
+  assert.deepEqual(saved.f, q.f);
+  assert.deepEqual(saved.of, q.of);
+  const again = validatePack(packFromRecords(await db.get('packs', 'sample'), qs));
+  assert.equal(again.ok, true);
+  assert.equal(packHash(again.pack), packHash(v.pack));
+  assert.equal((await importPack(db, p)).updated, 0);
+  q.f[0].alt = '別の説明';
+  assert.equal((await importPack(db, p)).updated, 1, '図だけ変わっても更新になる');
+});
+
+test('図：図がないパックは今までどおり format 1（ハッシュも変わらない）', () => {
+  assert.equal(validatePack(samplePack()).pack.format, 1);
+  assert.equal(validatePack({ ...samplePack(), format: 2 }).pack.format, 1);
+});
+
+test('図：format 1 のまま・外の URL・SVG・説明なし・数ちがい・大きすぎは断る', () => {
+  const bad = (mutate) => {
+    const { p, q } = figPack();
+    mutate(q, p);
+    const v = validatePack(p);
+    assert.equal(v.ok, false);
+    return v.errors.join('\n');
+  };
+  assert.match(bad((q, p) => (p.format = 1)), /format を 2 に/);
+  for (const src of ['https://example.com/a.png', 'data:image/svg+xml;base64,AAAA', 'data:image/png;base64,AA" onerror="x', `data:image/png;base64,${'A'.repeat(MAX_FIG_CHARS)}`]) assert.match(bad((q) => (q.f[0].src = src)), /f（問題の図）/);
+  assert.match(bad((q) => delete q.f[0].alt), /f（問題の図）/);
+  assert.match(bad((q) => (q.f = [])), /f（問題の図）/);
+  assert.match(bad((q) => (q.f = Array(5).fill(FIG))), /f（問題の図）/);
+  assert.match(bad((q) => q.of.pop()), /of（選択肢の図）/);
+  assert.match(bad((q) => (q.of = q.of.map(() => null))), /of（選択肢の図）/);
 });

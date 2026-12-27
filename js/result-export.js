@@ -106,6 +106,8 @@ export function buildRunResult({ run, attempts, byQid, packs, appVersion = '', n
       it.kind = q.k;
       it.q = q.q;
       if (q.c) it.code = q.c;
+      if (q.f) it.figures = q.f.map((x) => x.alt); // 図は大きいので、説明の文だけ
+      if (q.of) it.choiceFigures = q.of.map((x) => x?.alt ?? null);
       if (q.k === 'w') it.correct = [...q.a];
       else {
         it.choices = q.o.map((o, j) => `${LETTERS[j]}. ${o}`);

@@ -4,20 +4,27 @@
 //   sets[].limitMin（制限時間・分）・sets[].pass（合格の目安の割合）は省略可。あれば exam の値より優先（設計書 24）
 // 問題の形（html5-lv2-mock の window.SETS と同じ。設計書 5.1）：
 //   { id: 'パックID:…', t: 小分類ID, k: 's'|'m'|'w', q: 問題文, c?: コード, o?: 選択肢, a: 正解,
-//     e?: 解説, w?: 選択肢ごとの解説, n?: 補足, fix?: 選択肢を並べ替えない }
+//     e?: 解説, w?: 選択肢ごとの解説, n?: 補足, fix?: 選択肢を並べ替えない,
+//     f?: 問題の図 [{ src, alt }], of?: 選択肢の図 [{ src, alt } か null]（選択肢と同じ数） }
+//   図の src は data:image/png・jpeg・webp の base64 だけ（外の URL・SVG は受け付けない）。alt は図の説明（答えは書かない）
+//   図があるパックは format: 2。図を知らない古い版（0.18.1 まで）が、図を落としたまま「同じ中身」として取り込むのを防ぐ
 // - validatePack：検証して、知らない項目を落とした「きれいな」パックを返す。壊れていたら理由の一覧
 // - planPackImport：保存してある問題と比べて、何を書くかを決める（純粋な関数）
 // - importPack：検証 → 比べる → IndexedDB に書く（db は db.js の openDb の戻り値）
 import { areaOf } from './stats.js';
 
 export const PACK_FORMAT = 1;
+export const PACK_FORMAT_FIGS = 2; // 図（f・of）があるパック
+export const MAX_FIGS = 4; // 1問の問題文の図の数
+export const MAX_FIG_CHARS = 400000; // 図1つの data: の長さ（約300KB）
 export const MAX_QUESTIONS = 20000;
 export const MAX_TEXT = 20000;
 export const MAX_OPTIONS = 10;
 const MAX_ERRORS = 30;
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const QUESTION_KEYS = ['id', 't', 'k', 'q', 'c', 'o', 'a', 'e', 'w', 'n', 'fix'];
+const QUESTION_KEYS = ['id', 't', 'k', 'q', 'c', 'o', 'a', 'e', 'w', 'n', 'fix', 'f', 'of'];
+const FIG_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 const EXAM_TEXT_KEYS = ['title', 'subtitle', 'passNote', 'distNote'];
 const EXAM_KEYS = [...EXAM_TEXT_KEYS, 'limitMin', 'pass', 'areas', 'topics', 'weights', 'key'];
 
@@ -51,7 +58,7 @@ export function validatePack(raw) {
     err('問題パックの形ではありません（いちばん外側が { } のオブジェクトではない）');
     return fail();
   }
-  if (src.format !== PACK_FORMAT) err(`format が ${PACK_FORMAT} ではありません（${JSON.stringify(src.format)}）`);
+  if (src.format !== PACK_FORMAT && src.format !== PACK_FORMAT_FIGS) err(`format が ${PACK_FORMAT} か ${PACK_FORMAT_FIGS} ではありません（${JSON.stringify(src.format)}）`);
   if (typeof src.id !== 'string' || !PACK_ID_RE.test(src.id)) err('id は、半角の小文字・数字・ - ・ _ で64文字まで（例 html5-lv2）');
   if (!isText(src.title) || src.title.length > 200) err('title（パックの名前）がないか、長すぎます');
   if (!(isText(src.version) || (typeof src.version === 'number' && Number.isFinite(src.version)))) err('version がありません（文字列か数）');
@@ -84,9 +91,23 @@ export function validatePack(raw) {
     });
     pack.sets.push({ name, ...setExam, qs });
   });
+  // 図があれば 2、なければ 1 にそろえる（同じ中身なら、どの端末でも同じハッシュになる）
+  pack.format = formatOf(pack.sets.flatMap((s) => s.qs));
+  if (pack.format === PACK_FORMAT_FIGS && src.format !== PACK_FORMAT_FIGS) err(`図（f・of）があるパックは、format を ${PACK_FORMAT_FIGS} にしてください`);
   if (unknown.size) warnings.push(`知らない項目を無視しました：${[...unknown].join('、')}`);
   return errors.length ? fail() : { ok: true, pack, warnings };
 }
+
+/** 図のある問題があれば 2、なければ 1 */
+const formatOf = (qs) => (qs.some((q) => q.f || q.of) ? PACK_FORMAT_FIGS : PACK_FORMAT);
+
+/** 図1つを検証する。正しければ { src, alt } だけにして返す。まちがいは null */
+function cleanFig(v) {
+  if (!isObj(v) || !isText(v.alt) || v.alt.length > 500) return null;
+  if (typeof v.src !== 'string' || v.src.length > MAX_FIG_CHARS || !FIG_RE.test(v.src)) return null;
+  return { src: v.src, alt: v.alt };
+}
+const FIG_HELP = `{ src, alt } にしてください（src は PNG・JPEG・WebP の data: で ${MAX_FIG_CHARS} 文字まで、alt は図の説明）`;
 
 /** セットごとの制限時間・合格の目安（設計書 24）。正しい項目だけ返す。まちがいはどのセットの値かを添えて err に出す */
 function validateSetExam(set, name, err) {
@@ -214,6 +235,17 @@ function validateQuestion(q, { packId, exam, where, err, unknown }) {
   if (q.e !== undefined) out.e = q.e;
   if (q.n !== undefined) out.n = q.n;
   if (q.fix !== undefined) out.fix = q.fix;
+  if (q.f !== undefined) {
+    const figs = Array.isArray(q.f) && q.f.length > 0 && q.f.length <= MAX_FIGS ? q.f.map(cleanFig) : [null];
+    if (figs.includes(null)) e(`f（問題の図）は1〜${MAX_FIGS}個の配列で、それぞれ ${FIG_HELP}`);
+    else out.f = figs;
+  }
+  if (q.of !== undefined) {
+    const sized = q.k !== 'w' && Array.isArray(q.of) && Array.isArray(q.o) && q.of.length === q.o.length && q.of.some((x) => x !== null);
+    const figs = sized ? q.of.map((x) => (x === null ? null : cleanFig(x) ?? undefined)) : [undefined];
+    if (figs.includes(undefined)) e(`of（選択肢の図）は選択肢と同じ数の配列で、それぞれ null か ${FIG_HELP}`);
+    else out.of = figs;
+  }
   return bad ? null : out;
 }
 
@@ -331,7 +363,7 @@ export function packFromRecords(packRec, questions) {
   const bySet = new Map(packRec.sets.map((s) => [s.name, []]));
   for (const q of [...questions].filter((x) => !x.removed).sort((a, b) => a.order - b.order)) bySet.get(q.setName)?.push(q);
   return {
-    format: PACK_FORMAT,
+    format: formatOf(questions.filter((q) => !q.removed)),
     id: packRec.id,
     title: packRec.title,
     version: packRec.version,

@@ -9,10 +9,25 @@ export function metaHtml(q, { pack = null, showPack = false, extra = '' } = {}) 
   return `<div class="q-meta">${extra}<span class="tag accent">${esc(kindLabel(q))}</span>${showPack && pack ? `<span class="tag">${esc(pack.title)}</span>` : ''}<span class="tag">${esc(q.t)}${topic ? ` ${esc(topic)}` : ''}</span></div>`;
 }
 
-/** 問題文とコード */
+/** 図を大きく見るボタンの印（押すと js/app.js が showFigure を呼ぶ。画像は、同じ枠（data-fig）の中の img） */
+const figImg = (fig) => `<img class="fig-img" src="${esc(fig.src)}" alt="${esc(fig.alt)}">`;
+
+/** 問題文の図（図そのものが、大きく見るボタン） */
+const figsHtml = (figs) =>
+  figs?.length
+    ? `<div class="q-figs">${figs.map((x) => `<button type="button" class="q-fig" data-zoom data-fig aria-label="図を大きく見る：${esc(x.alt)}">${figImg(x)}<span class="fig-hint" aria-hidden="true">タップで拡大</span></button>`).join('')}</div>`
+    : '';
+
+/** 選択肢の図：選択肢を押すと選ぶので、大きく見るボタンは横に別に置く（ボタンの中にボタンは入れられない） */
+const withFig = (q, j, p, html) =>
+  q.of?.[j] ? `<div class="choice-fig" data-fig>${html}<button type="button" class="btn btn-sm fig-zoom-btn" data-zoom aria-label="${LETTERS[p]}の図を大きく見る">拡大</button></div>` : html;
+const choiceFig = (q, j) => (q.of?.[j] ? figImg(q.of[j]) : '');
+
+/** 問題文・コード・図 */
 export const stemHtml = (q) => `
   <p class="q-text">${richText(q.q)}</p>
-  ${q.c ? `<pre class="q-code" tabindex="0" aria-label="コード"><code>${esc(q.c)}</code></pre>` : ''}`;
+  ${q.c ? `<pre class="q-code" tabindex="0" aria-label="コード"><code>${esc(q.c)}</code></pre>` : ''}
+  ${figsHtml(q.f)}`;
 
 /** 記述の入力欄 */
 export function writtenHtml(q, ans, disabled = false) {
@@ -41,12 +56,12 @@ export function choiceHtml(q, j, p, ans, checked) {
       mark = '選んだ（誤り）';
     }
   }
-  return `
+  return withFig(q, j, p, `
     <button type="button" class="choice${cls}" data-action="pick" data-ch="${j}" aria-pressed="${picked}" ${checked ? 'aria-disabled="true"' : ''}>
       <span class="choice-letter">${LETTERS[p]}</span>
-      <span class="choice-text">${richText(q.o[j])}</span>
+      <span class="choice-text">${richText(q.o[j])}${choiceFig(q, j)}</span>
       ${mark ? `<span class="choice-mark">${mark}</span>` : ''}
-    </button>`;
+    </button>`);
 }
 
 /** 選択肢の並び（order＝表示の順の元の番号） */
@@ -61,7 +76,7 @@ export const reviewChoicesHtml = (q, order, ans) =>
       const right = q.a.includes(j);
       const cls = right ? ' is-right' : picked ? ' is-wrong' : '';
       const mark = right ? (picked ? '正解（選んだ）' : '正解') : picked ? '選んだ（誤り）' : '';
-      return `<div class="choice${cls}${picked ? ' is-picked' : ''}"><span class="choice-letter">${LETTERS[p]}</span><span class="choice-text">${richText(q.o[j])}</span>${mark ? `<span class="choice-mark">${mark}</span>` : ''}</div>`;
+      return withFig(q, j, p, `<div class="choice${cls}${picked ? ' is-picked' : ''}"><span class="choice-letter">${LETTERS[p]}</span><span class="choice-text">${richText(q.o[j])}${choiceFig(q, j)}</span>${mark ? `<span class="choice-mark">${mark}</span>` : ''}</div>`);
     })
     .join('')}</div>`;
 

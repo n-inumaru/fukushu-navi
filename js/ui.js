@@ -17,6 +17,11 @@ export function setupDialogs() {
   sheet.addEventListener('close', () => {
     if (!sheet.open) sheet.innerHTML = '';
   });
+  const figure = byId('figure');
+  figure.addEventListener('click', () => figure.close());
+  figure.addEventListener('close', () => {
+    if (!figure.open) figure.innerHTML = '';
+  });
   trackKeyboard();
 }
 
@@ -59,10 +64,25 @@ export function closeSheet() {
 }
 
 export function closeAllDialogs() {
-  for (const id of ['modal', 'sheet']) {
+  for (const id of ['modal', 'sheet', 'figure']) {
     const d = byId(id);
     if (d && d.open) d.close();
   }
+}
+
+// ---- 図を大きく見る ----
+
+/** 問題の図を画面いっぱいに出す（スマホでは画面より広く出して、指で動かして見る）。どこを押しても閉じる */
+export function showFigure(img) {
+  const dlg = byId('figure');
+  if (!img || dlg.open) return;
+  dlg.innerHTML = `<div class="figure-body" tabindex="0"><img src="${esc(img.src)}" alt="${esc(img.alt)}"></div><button type="button" class="btn figure-close" autofocus>閉じる</button>`;
+  dlg.showModal();
+}
+
+export function closeFigure() {
+  const dlg = byId('figure');
+  if (dlg.open) dlg.close();
 }
 
 /** シートの見出し（タイトルと閉じるボタン） */

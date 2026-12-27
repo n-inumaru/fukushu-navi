@@ -6,7 +6,7 @@ import { importPack } from './packs.js';
 import { loadSettings, saveSettings, APP_NAME } from './settings.js';
 import { esc } from './format.js';
 import { icon } from './icons.js';
-import { setupDialogs, closeSheet, alertDialog, toast } from './ui.js';
+import { setupDialogs, closeFigure, closeSheet, showFigure, alertDialog, toast } from './ui.js';
 import { createTodayView } from './views/today.js';
 import { createQuestionsView } from './views/questions.js';
 import { createSettingsView } from './views/settings.js';
@@ -19,7 +19,7 @@ import { createTonightControl, googleScopes } from './tonight-control.js';
 import { createGoogleAuth } from './drive.js';
 import { CLIENT_ID } from './sync-config.js';
 
-export const APP_VERSION = '0.18.1'; // sw.js の VERSION と一緒に上げる
+export const APP_VERSION = '0.19.0'; // sw.js の VERSION と一緒に上げる
 const TAB_KEY = 'study-navi:tab';
 const TABS = { today: '今日', questions: '問題', mock: '模試', stats: '分析', settings: '設定' };
 const THEME_COLORS = { light: '#f9f9f7', dark: '#0d0d0d' };
@@ -258,6 +258,11 @@ function requestPersist() {
 async function onClick(e) {
   const t = e.target;
   if (!state.db) return;
+  const zoom = t.closest('[data-zoom]'); // 問題の図を大きく見る（練習・模試・解説で共通）
+  if (zoom) {
+    showFigure(zoom.closest('[data-fig]')?.querySelector('.fig-img'));
+    return;
+  }
   const full = fullscreen();
   if (full) {
     const b = t.closest('[data-action]');
@@ -306,6 +311,7 @@ function onChange(e) {
 
 /** スマホの「戻る」：積んだ段（パックの中・模試のセット・出題中・模試を解いている間）から1つ戻る */
 function onPopState() {
+  closeFigure();
   const level = history.state?.level ?? null;
   const from = shownLevel;
   shownLevel = level;

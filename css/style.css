@@ -2846,3 +2846,93 @@ body.in-quiz .toast {
 .today-tonight .card-sub {
   margin-bottom: 12px;
 }
+
+/* ---- 問題の図（設計書 28）。本の図は白地に黒なので、ダークでも白い台に載せる ---- */
+.q-figs {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.q-fig {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  text-align: center;
+}
+
+.fig-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.fig-hint {
+  display: block;
+  margin-top: 4px;
+  color: #595959;
+  font-size: 12px;
+}
+
+.choice .fig-img {
+  margin: 6px 0 0;
+  padding: 6px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.choice-fig {
+  position: relative;
+}
+
+.choice-fig .fig-zoom-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+}
+
+.choice-fig .choice {
+  padding-bottom: 60px; /* 「拡大」のボタンの分 */
+}
+
+.figure {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #fff;
+}
+
+.figure-body {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  padding: 16px 16px 84px;
+  overflow: auto;
+}
+
+.figure-body img {
+  flex: none;
+  width: min(1100px, 100%);
+  height: auto;
+  margin: auto;
+}
+
+@media (max-width: 700px) {
+  .figure-body img {
+    width: 170vw;
+  }
+}
+
+.figure-close {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+}
