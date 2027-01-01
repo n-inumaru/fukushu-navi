@@ -11,7 +11,7 @@
 // - 削除は墓標（js/sync.js の { packId, at, qids }）：墓標の時刻より前に取り込んだパックは、どの端末でも消す。あとで取り込み直したものは有効
 // - いらなくなったファイル（古い版・削除したパック・同じ名前の重複）はドライブから消す。どの端末の一覧にもないファイルは、
 //   ほかの端末が送っている途中かもしれないので、1日たってから消す
-import { validatePack, writePack, packHash, packFromRecords } from './packs.js';
+import { validatePack, writePack, packHash, packFromRecords, PACK_FORMAT_FIGS } from './packs.js';
 
 export const PACK_FILE_FORMAT = 'study-navi-pack';
 export const PACK_FILE_VERSION = 1;
@@ -173,6 +173,8 @@ export function parsePackFile(text, expect) {
   if (!isObj(raw) || raw.format !== PACK_FILE_FORMAT || !Number.isInteger(raw.version) || raw.version < 1) return { ok: false, reason: 'format', errors: ['スタディナビのパックのファイルではありません'] };
   if (raw.version > PACK_FILE_VERSION) return { ok: false, reason: 'newer', errors: ['このアプリより新しい版で書かれたパックのファイルです'] };
   if (raw.packId !== expect.packId || raw.hash !== expect.hash || !Number.isFinite(raw.at) || raw.at < 0) return { ok: false, reason: 'body', errors: ['パックのファイルの中身が、名前と合いません'] };
+  // パックの形式（format）が、このアプリの知っている番号より新しい → 壊れているのではなく、アプリが古い
+  if (Number.isInteger(raw.pack?.format) && raw.pack.format > PACK_FORMAT_FIGS) return { ok: false, reason: 'newer', errors: ['このアプリより新しい形式の問題パックです'] };
   const v = validatePack(raw.pack);
   if (!v.ok || v.pack.id !== expect.packId) return { ok: false, reason: 'body', errors: v.ok ? ['パックID が違います'] : v.errors };
   return { ok: true, pack: v.pack, at: raw.at, hash: raw.hash };

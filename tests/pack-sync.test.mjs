@@ -108,6 +108,9 @@ test('パックのファイル：名前と中身が合わない・形式不明�
   assert.equal(parsePackFile(JSON.stringify({ ...JSON.parse(good), version: 2 }), expect).reason, 'newer');
   assert.equal(parsePackFile(good, { packId: 'sample', hash: 'ffffffffffffffff' }).reason, 'body');
   assert.equal(parsePackFile(JSON.stringify({ ...JSON.parse(good), pack: { ...pack, sets: [] } }), expect).reason, 'body');
+  const withFormat = (format) => parsePackFile(JSON.stringify({ ...JSON.parse(good), pack: { ...pack, format } }), expect).reason;
+  assert.equal(withFormat(3), 'newer', '知らない新しい形式のパックは、壊れているのではなく、アプリが古い');
+  assert.equal(withFormat(0), 'body');
 });
 
 const E = (packId, version, at, hash) => ({ packId, version, at, hash });

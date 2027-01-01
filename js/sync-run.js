@@ -19,7 +19,7 @@ export const RESULT_TEXT = Object.freeze({
   ok: { text: '同期しました', error: false },
   partial: { text: '一部の端末のファイルを読めませんでした（ほかの端末とは同期しました）', error: true },
   pack: { text: '一部の問題パックのファイルを読めませんでした（記録は同期しました）。次の機会にやり直します', error: true },
-  newer: { text: 'ほかの端末が新しい版のアプリで書いています。このアプリを新しくしてください（ほかの端末とは同期しました）', error: true },
+  newer: { text: 'ほかの端末が新しい版のアプリで書いています。このアプリを新しくしてください（閉じて開き直すと、新しくなります）。読めたものは同期しました', error: true },
   offline: { text: '通信できませんでした。電波のある所で、次の機会に同期します', error: false },
   login: { text: 'ログインが切れました。「ログイン」を押してください', error: true },
   denied: { text: 'ログインが取り消されました', error: true },
